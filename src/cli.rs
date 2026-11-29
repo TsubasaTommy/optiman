@@ -245,9 +245,11 @@ pub fn main() -> i32 {
             update::log_result(update::check(&config_path, true));
             return 0;
         }
-        Command::Update { auto: false } => {
-            update::check(&config_path, false).map(|message| println!("{}", message.unwrap_or_default()))
-        }
+        Command::Update { auto: false } => update::check(&config_path, false).map(|outcome| {
+            if let Some(outcome) = outcome {
+                println!("{outcome}");
+            }
+        }),
         Command::Viewer { install, open_store } => return viewer_cmd(install, open_store),
         #[cfg(target_os = "macos")]
         Command::Tray => platform::tray::run(&config_path),

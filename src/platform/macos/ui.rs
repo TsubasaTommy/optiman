@@ -2,6 +2,7 @@
 //! stays resident.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -19,11 +20,12 @@ use objc2_foundation::{
     NSData, NSDictionary, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 
+use super::ffi::{dispatch_async_f, main_queue};
 use crate::app::{self, Settings, ui_text as text};
 use crate::config::{Config, EFFORT_RANGE, Quality};
 
 const WIDTH: f64 = 560.0;
-const HEIGHT: f64 = 582.0;
+const HEIGHT: f64 = 626.0;
 
 /// Frame from top-left based coordinates (AppKit's origin is bottom-left).
 fn frame(x: f64, top: f64, w: f64, h: f64) -> NSRect {
@@ -142,6 +144,18 @@ define_class!(
             }
         }
 
+        #[unsafe(method(checkUpdate:))]
+        fn check_update(&self, sender: &NSButton) {
+            sender.setEnabled(false);
+            sender.setTitle(&NSString::from_str(text::CHECKING_UPDATE));
+            let config = self.ivars().config_path.clone();
+            std::thread::spawn(move || {
+                let result = crate::update::check(&config, false).map_err(|e| format!("{e:#}"));
+                let context = Box::into_raw(Box::new(result)).cast();
+                unsafe { dispatch_async_f(main_queue(), context, update_checked) };
+            });
+        }
+
         #[unsafe(method(cancel:))]
         fn cancel(&self, _sender: Option<&AnyObject>) {
             NSApplication::sharedApplication(self.mtm()).terminate(None);
@@ -226,10 +240,7 @@ impl Controller {
     }
 
     fn alert(&self, title: &str, body: &str) {
-        let alert = NSAlert::new(self.mtm());
-        alert.setMessageText(&NSString::from_str(title));
-        alert.setInformativeText(&NSString::from_str(body));
-        alert.runModal();
+        show_alert(self.mtm(), title, body);
     }
 
     fn label(&self, text: &str, f: NSRect, content: &NSView) -> Retained<NSTextField> {
@@ -377,8 +388,11 @@ impl Controller {
             &content,
         );
 
-        self.button(text::CANCEL, sel!(cancel:), frame(330.0, 532.0, 100.0, 32.0), &content);
-        let save = self.button(text::SAVE, sel!(save:), frame(440.0, 532.0, 100.0, 32.0), &content);
+        let check = self.button(text::CHECK_UPDATE, sel!(checkUpdate:), frame(330.0, 532.0, 210.0, 32.0), &content);
+        UPDATE_BUTTON.with(|b| b.set(check)).ok();
+
+        self.button(text::CANCEL, sel!(cancel:), frame(330.0, 576.0, 100.0, 32.0), &content);
+        let save = self.button(text::SAVE, sel!(save:), frame(440.0, 576.0, 100.0, 32.0), &content);
         save.setKeyEquivalent(&NSString::from_str("\r"));
 
         window.center();
@@ -397,6 +411,34 @@ impl Controller {
         }
         let _ = self.ivars().window.set(window);
     }
+}
+
+thread_local! {
+    /// The 「アップデートを確認」 button, re-enabled when the check (on another thread) is done.
+    static UPDATE_BUTTON: OnceCell<Retained<NSButton>> = const { OnceCell::new() };
+}
+
+/// Runs on the main queue with the check's result.
+extern "C" fn update_checked(context: *mut c_void) {
+    let result = unsafe { Box::from_raw(context.cast::<Result<Option<crate::update::Outcome>, String>>()) };
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    UPDATE_BUTTON.with(|b| {
+        if let Some(b) = b.get() {
+            b.setEnabled(true);
+            b.setTitle(&NSString::from_str(text::CHECK_UPDATE));
+        }
+    });
+    match *result {
+        Ok(outcome) => show_alert(mtm, text::CHECK_UPDATE, &outcome.map(|o| o.to_string()).unwrap_or_default()),
+        Err(e) => show_alert(mtm, text::UPDATE_FAILED, &e),
+    }
+}
+
+fn show_alert(mtm: MainThreadMarker, title: &str, body: &str) {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(body));
+    alert.runModal();
 }
 
 /// Renders the window content to a PNG (layout checks without screen-recording permission).

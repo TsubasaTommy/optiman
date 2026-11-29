@@ -157,6 +157,9 @@ pub mod ui_text {
     pub const INCLUDE: &str = "変換するフォルダ (サブフォルダも対象)";
     pub const EXCLUDE: &str = "除外するフォルダ (この中は変換しません)";
     pub const AUTO_UPDATE: &str = "自動でアップデートする";
+    pub const CHECK_UPDATE: &str = "アップデートを確認";
+    pub const CHECKING_UPDATE: &str = "確認しています…";
+    pub const UPDATE_FAILED: &str = "アップデートを確認できませんでした";
     pub const OPEN_SETTINGS: &str = "設定を開く";
     pub const COPY_PNG: &str = "PNG でコピー";
     pub const COPY_JPEG: &str = "JPEG でコピー";

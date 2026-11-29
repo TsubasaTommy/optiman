@@ -439,6 +439,7 @@ optiman install</code></pre></div>
       <li><a href="#size">どれだけ小さくなるか</a></li>
       <li><a href="#install">インストール</a></li>
       <li><a href="#viewer">JPEG XL を表示するには</a></li>
+      <li><a href="#share">表示できないアプリに送るとき</a></li>
       <li><a href="#spec">変換の仕様</a></li>
       <li><a href="#how">待っている間と変換中</a></li>
       <li><a href="#usage">使い方</a></li>
@@ -516,7 +517,7 @@ optiman install</code></pre></div>
         <h3>Homebrew (おすすめ)</h3>
         <div class="cmd"><pre><code>brew install tsubasatommy/tap/optiman
 optiman install</code></pre></div>
-        <p><code>install</code> で、変換するフォルダ (既定は <code>~/Pictures</code>。写真ライブラリの中身は対象外)、元ファイルの扱い、既存の写真も変換するかを聞かれます。設定画面は、メニューバーのアイコン、<code>~/Applications/Optiman.app</code>、<code>optiman settings</code> のどれからでも開けます。</p>
+        <p><code>install</code> で、変換するフォルダ (既定は <code>~/Pictures</code>。写真ライブラリの中身は対象外)、元ファイルの扱い、既存の写真も変換するかを聞かれます。設定画面は、メニューバーのアイコン、<code>~/Applications/Optiman.app</code>、<code>optiman settings</code> のどれからでも開けます。メニューバーのアイコンからは、変換の停止と再開もできます。</p>
         <h3>Homebrew を使わない場合</h3>
         <div class="cmd"><pre><code>curl -fsSL https://tsubasatommy.github.io/optiman/install.sh | sh</code></pre></div>
         <p class="small">最新リリースをダウンロードし、SHA256 を確かめてから <code>~/.local/bin</code> に置きます。</p>
@@ -525,7 +526,7 @@ optiman install</code></pre></div>
       <div class="panel" id="p-win" role="tabpanel" aria-labelledby="tab-win" hidden>
         <h3>インストーラー</h3>
         <a class="download" href="https://github.com/TsubasaTommy/optiman/releases/latest/download/Optiman-Setup.exe">Setup.exe をダウンロード</a>
-        <p>x64 と ARM64 の両方に対応し、管理者権限は要りません。インストール中に、元ファイルの扱いと既存の写真も変換するかを選びます。設定画面は、タスクトレイのアイコンかスタートメニューの「Optiman」から開けます。</p>
+        <p>x64 と ARM64 の両方に対応し、管理者権限は要りません。インストール中に、元ファイルの扱いと既存の写真も変換するかを選びます。設定画面は、タスクトレイのアイコン (クリック) かスタートメニューの「Optiman」から開けます。タスクトレイのアイコンを右クリックすると、変換の停止と再開もできます。</p>
         <p class="small">インストーラーにはコード署名をしていません (証明書が有料のため)。ブラウザでダウンロードすると SmartScreen の警告が出ることがあります。その場合は <a href="https://github.com/TsubasaTommy/optiman/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a> でハッシュを確かめてから、「詳細情報」を押して「実行」を選んでください。下の PowerShell や winget で入れると警告は出ません。</p>
         <h3>PowerShell から入れる場合</h3>
         <div class="cmd"><pre><code>irm https://tsubasatommy.github.io/optiman/install.ps1 | iex</code></pre></div>
@@ -552,6 +553,13 @@ optiman install</code></pre></div>
       </div>
       <p>拡張をあとから入れる場合は、設定画面の「拡張機能をインストール」を押すか、次を実行します。</p>
       <div class="cmd"><pre><code>winget install --id 9MZPRTH5C0TB --source msstore</code></pre></div>
+    </section>
+
+    <section id="share">
+      <h2>JPEG XL を表示できないアプリに送るとき</h2>
+      <p>Discord や X など、JPEG XL をまだ表示できないアプリに送るときは、.jxl ファイルを右クリックして「PNG でコピー」か「JPEG でコピー」を選び、送り先に貼り付けます。クリップボードには画像とそのファイルの両方が入るので、画像を貼れるアプリにもファイルを貼れるアプリにも、そのまま貼れます。</p>
+      <p>「JPEG でコピー」は、JPEG から変換した写真なら元の JPEG そのものになります。それ以外は画質 90 の JPEG です。「PNG でコピー」は劣化しませんが、写真だとファイルが大きくなります。</p>
+      <p class="small">Windows 11 では右クリックメニューの「その他のオプションを確認」の中に、macOS (14 以降) では Finder の右クリックメニューの「クイックアクション」の中にあります。</p>
     </section>
 
     <section id="spec">
@@ -614,6 +622,7 @@ optiman install</code></pre></div>
             <tr><td><code>restore &lt;パス&gt;</code></td><td>JPEG XL から元のファイルを復元します (<code>--delete-jxl</code> で .jxl を削除)</td></tr>
             <tr><td><code>start</code> <code>stop</code> <code>restart</code></td><td>監視を開始、停止、再起動します</td></tr>
             <tr><td><code>config</code></td><td>設定ファイルの場所と内容を表示します</td></tr>
+            <tr><td><code>copy &lt;ファイル&gt;</code></td><td>JPEG XL を PNG (<code>--format jpeg</code> で JPEG) にしてクリップボードにコピーします</td></tr>
             <tr><td><code>update</code></td><td>新しいバージョンがあれば、今すぐ更新します</td></tr>
             <tr><td><code>uninstall [--purge]</code></td><td>自動起動を解除します。<code>--purge</code> で設定とログも消します</td></tr>
           </tbody>

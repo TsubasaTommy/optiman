@@ -5,8 +5,7 @@
 //!   quality level. Every result is verified before the original is touched.
 //! - Zero resources while idle: on macOS launchd starts the agent only when a watched folder
 //!   changes; on Windows a single thread waits in an I/O completion port (plus one that sleeps
-//!   between daily update checks and one that waits for clicks on the tray icon). The macOS menu
-//!   bar icon is a small process of its own.
+//!   between daily update checks). The tray / menu bar icon is a small process of its own.
 
 pub mod app;
 pub mod cli;
@@ -24,6 +23,7 @@ pub mod metadata;
 pub mod platform;
 pub mod restore;
 pub mod scheduler;
+pub mod share;
 pub mod state;
 pub mod update;
 pub mod walk;

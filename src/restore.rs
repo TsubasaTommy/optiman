@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::convert::candidate_names;
+use crate::image::ExportFormat;
 use crate::jxl;
-use crate::platform::{self, image};
+use crate::platform;
 
 /// Picks `name.ext`, or `name-restored.ext`, `name-restored-2.ext` … if taken.
 fn free_name(jxl_path: &Path, ext: &str) -> Result<PathBuf> {
@@ -25,7 +26,7 @@ pub fn restore_file(path: &Path, delete_jxl: bool) -> Result<PathBuf> {
         Some(jpeg) => (jpeg, "jpg"),
         None => {
             let decoded = jxl::decode_exact(&data, false, true).map_err(|e| anyhow!(e))?;
-            (image::encode_png(&decoded).map_err(|e| anyhow!(e))?, "png")
+            (platform::image::encode(&decoded, ExportFormat::Png).map_err(|e| anyhow!(e))?, "png")
         }
     };
     if bytes.is_empty() {

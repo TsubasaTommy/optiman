@@ -306,3 +306,23 @@ fn dry_run_touches_nothing() {
     assert!(src.exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+/// What 「PNG でコピー」「JPEG でコピー」 hand to other apps: the image turned upright, encoded by
+/// the OS as PNG (alpha kept) or JPEG.
+#[test]
+fn exports_upright_png_and_jpeg() {
+    use optiman::image::ExportFormat;
+    for (name, width, height) in [("photo_orient6.jpg", 400, 600), ("alpha.png", 256, 256)] {
+        let dir = tempfile::tempdir().unwrap();
+        let src = copy_to(dir.path(), name);
+        let out = converted(convert_file(&lossless(OriginalPolicy::Keep), &src), name);
+        let upright = jxl::decode_upright(&fs::read(&out).unwrap()).unwrap();
+        assert_eq!((upright.width, upright.height, upright.orientation), (width, height, 1), "{name}");
+        for format in [ExportFormat::Png, ExportFormat::Jpeg] {
+            let bytes = platform::image::encode(&upright, format).unwrap();
+            let back = platform::image::decode(&bytes).unwrap();
+            assert_eq!((back.width, back.height), (width, height), "{name} as {format:?}");
+            assert_eq!(back.has_alpha && back.alpha_used(), format == ExportFormat::Png && name == "alpha.png");
+        }
+    }
+}

@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use super::ffi::*;
-use crate::image::{ColorInfo, SourceImage};
+use crate::image::{ColorInfo, ExportFormat, JPEG_QUALITY, SourceImage};
 use crate::jxl::EncodeError;
 
 // CGColorSpaceModel
@@ -24,7 +24,6 @@ const ALPHA_PREMUL_LAST: u32 = 1;
 const ALPHA_PREMUL_FIRST: u32 = 2;
 const ALPHA_LAST: u32 = 3;
 const ALPHA_FIRST: u32 = 4;
-#[cfg(test)]
 const ALPHA_SKIP_LAST: u32 = 5;
 const ALPHA_SKIP_FIRST: u32 = 6;
 
@@ -219,11 +218,17 @@ pub fn viewer_hint() -> Option<String> {
     })
 }
 
-/// Writes decoded RGBA samples as PNG with ImageIO, keeping the exact values and colour profile.
-pub fn encode_png(img: &crate::jxl::Decoded) -> Result<Vec<u8>, String> {
+/// Writes decoded RGBA samples with ImageIO and the colour profile. PNG keeps the exact values;
+/// JPEG (8-bit, for sharing) ignores alpha, so the caller flattens it first.
+pub fn encode(img: &crate::jxl::Decoded, format: ExportFormat) -> Result<Vec<u8>, String> {
     if img.channels != 4 {
-        return Err("RGBA 以外は PNG に書き出せません".into());
+        return Err("RGBA 以外は書き出せません".into());
     }
+    let (uti, alpha) = match format {
+        ExportFormat::Png => ("public.png", ALPHA_LAST),
+        ExportFormat::Jpeg if img.bits <= 8 => ("public.jpeg", ALPHA_SKIP_LAST),
+        ExportFormat::Jpeg => return Err("16 bit の画像は JPEG に書き出せません".into()),
+    };
     let bpc = if img.bits > 8 { 16 } else { 8 };
     unsafe {
         let space = match &img.icc {
@@ -246,7 +251,7 @@ pub fn encode_png(img: &crate::jxl::Decoded) -> Result<Vec<u8>, String> {
             bpc * 4,
             img.width as usize * 4 * bpc / 8,
             space.mut_ptr(),
-            ALPHA_LAST | byte_order,
+            alpha | byte_order,
             provider.mut_ptr(),
             std::ptr::null(),
             false,
@@ -254,12 +259,17 @@ pub fn encode_png(img: &crate::jxl::Decoded) -> Result<Vec<u8>, String> {
         ))
         .ok_or("CGImage を作成できません")?;
         let out = Cf::from_create(CFDataCreateMutable(kCFAllocatorDefault, 0)).ok_or("メモリ不足")?;
-        let uti = cf_string("public.png");
+        let uti = cf_string(uti);
         let dest = Cf::from_create(CGImageDestinationCreateWithData(out.mut_ptr(), uti.ptr(), 1, std::ptr::null()))
-            .ok_or("PNG エンコーダを開けません")?;
-        CGImageDestinationAddImage(dest.mut_ptr(), image.mut_ptr(), std::ptr::null());
+            .ok_or("エンコーダを開けません")?;
+        let quality = JPEG_QUALITY;
+        let quality =
+            Cf::from_create(CFNumberCreate(kCFAllocatorDefault, kCFNumberFloat32Type, (&raw const quality).cast()))
+                .ok_or("メモリ不足")?;
+        let properties = cf_dict(&[(kCGImageDestinationLossyCompressionQuality, quality.ptr())]);
+        CGImageDestinationAddImage(dest.mut_ptr(), image.mut_ptr(), properties.ptr());
         if !CGImageDestinationFinalize(dest.mut_ptr()) {
-            return Err("PNG を書き出せませんでした".into());
+            return Err("画像を書き出せませんでした".into());
         }
         drop(dest);
         Ok(cf_data_bytes(out.ptr()).to_vec())

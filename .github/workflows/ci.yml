@@ -129,6 +129,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "install failed" }
           $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
           if (-not (Get-ItemProperty $run -Name "optiman" -ErrorAction SilentlyContinue)) { throw "not registered" }
+          if (-not (Get-ItemProperty $run -Name "optiman-tray" -ErrorAction SilentlyContinue)) { throw "tray not registered" }
+          $verb = "HKCU:\Software\Classes\SystemFileAssociations\.jxl\shell\Optiman.CopyPng\command"
+          if (-not (Test-Path $verb)) { throw "right-click menu not registered" }
           Start-Sleep -Seconds 3
           if (-not (Get-Process "optiman-agent" -ErrorAction SilentlyContinue)) { throw "the agent did not start" }
           & $cli status
@@ -136,5 +139,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "uninstall failed" }
           Start-Sleep -Seconds 2
           if (Get-ItemProperty $run -Name "optiman" -ErrorAction SilentlyContinue) { throw "still registered" }
+          if (Get-ItemProperty $run -Name "optiman-tray" -ErrorAction SilentlyContinue) { throw "tray still registered" }
+          if (Test-Path $verb) { throw "right-click menu still registered" }
           if (Get-Process "optiman-agent" -ErrorAction SilentlyContinue) { throw "the agent is still running" }
           "OK: install, agent start, uninstall"

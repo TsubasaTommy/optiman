@@ -50,3 +50,23 @@ impl SourceImage {
         }
     }
 }
+
+/// What the OS encoders write: PNG (restoring, copying) or JPEG (copying for apps that cannot
+/// show JPEG XL yet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ExportFormat {
+    Png,
+    Jpeg,
+}
+
+impl ExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            ExportFormat::Png => "png",
+            ExportFormat::Jpeg => "jpg",
+        }
+    }
+}
+
+/// JPEG quality (0-1) for images re-encoded to share: no visible loss, a fraction of PNG's size.
+pub const JPEG_QUALITY: f32 = 0.9;

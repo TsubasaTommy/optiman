@@ -51,6 +51,19 @@ pub fn agent_running(config_path: &Path) -> bool {
     }
 }
 
+/// Whether conversion is on: the agent is registered with launchd (macOS, where it only runs
+/// when a folder changes) or running (Windows).
+pub fn watching(config_path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let on = {
+        let _ = config_path;
+        autostart::is_loaded()
+    };
+    #[cfg(windows)]
+    let on = agent_running(config_path);
+    on
+}
+
 /// Stops the agent and waits (up to 10 s) until it has released its lock.
 pub fn stop_agent(config_path: &Path) -> Result<()> {
     autostart::stop()?;
@@ -144,6 +157,11 @@ pub mod ui_text {
     pub const INCLUDE: &str = "変換するフォルダ (サブフォルダも対象)";
     pub const EXCLUDE: &str = "除外するフォルダ (この中は変換しません)";
     pub const AUTO_UPDATE: &str = "自動でアップデートする";
+    pub const OPEN_SETTINGS: &str = "設定を開く";
+    pub const COPY_PNG: &str = "PNG でコピー";
+    pub const COPY_JPEG: &str = "JPEG でコピー";
+    pub const STOP: &str = "変換を停止";
+    pub const RESUME: &str = "変換を再開";
     pub const TRAY_ICON: &str = if cfg!(target_os = "macos") {
         "メニューバーにアイコンを表示する"
     } else {

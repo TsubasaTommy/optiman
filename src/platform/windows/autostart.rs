@@ -1,5 +1,6 @@
-//! Per-user autostart through `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The agent
-//! is a GUI-subsystem executable (no console window) and reads the folders from the config.
+//! Per-user autostart through `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`: the agent,
+//! and the tray icon (its own process, so it stays while conversion is stopped). Both run the
+//! GUI-subsystem executable (no console window); the agent reads the folders from the config.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +19,7 @@ use crate::platform::AgentSpec;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const VALUE_NAME: PCWSTR = w!("optiman");
+const TRAY_VALUE: PCWSTR = w!("optiman-tray");
 pub const AGENT_EXE: &str = "optiman-agent.exe";
 /// Logs written by the system for the agent (none on Windows).
 pub const LOG_FILES: &[&str] = &[];
@@ -77,23 +79,42 @@ pub fn is_registered() -> bool {
     registered_command().is_some()
 }
 
-/// Whether the registered agent is this executable with this config.
-pub fn is_registered_as(exe: &Path, config: &Path) -> bool {
-    registered_command().as_deref().and_then(parse_command_line).is_some_and(|(e, c)| e == exe && c == config)
-}
-
-/// Writes the Run entry and starts the agent if asked (the caller stops a running one first).
+/// Writes the Run entries and starts the agent if asked (the caller stops a running one first).
 pub fn install(spec: &AgentSpec, start_now: bool) -> Result<()> {
     std::fs::create_dir_all(&spec.log_dir).ok();
-    let cmd = command_line(&spec.exe, &spec.config);
-    let data: Vec<u8> = wide(&cmd).iter().flat_map(|u| u.to_le_bytes()).collect();
-    with_run_key(|key| {
-        unsafe { RegSetValueExW(key, VALUE_NAME, None, REG_SZ, Some(&data)) }.ok().context("自動起動を登録できません")
-    })?;
+    set_run_value(VALUE_NAME, &command_line(&spec.exe, &spec.config))?;
+    super::share::install_menu(&spec.exe)?;
+    if spec.tray_icon {
+        set_run_value(
+            TRAY_VALUE,
+            &format!("\"{}\" --tray --config \"{}\"", spec.exe.display(), spec.config.display()),
+        )?;
+        super::tray::start(&spec.exe, &spec.config);
+    } else {
+        delete_run_value(TRAY_VALUE)?;
+        super::tray::close();
+    }
     if start_now {
         start()?;
     }
     Ok(())
+}
+
+fn set_run_value(name: PCWSTR, command: &str) -> Result<()> {
+    let data: Vec<u8> = wide(command).iter().flat_map(|u| u.to_le_bytes()).collect();
+    with_run_key(|key| {
+        unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(&data)) }.ok().context("自動起動を登録できません")
+    })
+}
+
+fn delete_run_value(name: PCWSTR) -> Result<()> {
+    with_run_key(|key| {
+        let r = unsafe { RegDeleteValueW(key, name) };
+        if r.is_err() && r != ERROR_FILE_NOT_FOUND {
+            bail!("自動起動を解除できません ({r:?})");
+        }
+        Ok(())
+    })
 }
 
 pub fn start() -> Result<()> {
@@ -114,13 +135,10 @@ pub fn stop() -> Result<()> {
 
 pub fn uninstall() -> Result<()> {
     stop()?;
-    with_run_key(|key| {
-        let r = unsafe { RegDeleteValueW(key, VALUE_NAME) };
-        if r.is_err() && r != ERROR_FILE_NOT_FOUND {
-            bail!("自動起動を解除できません ({r:?})");
-        }
-        Ok(())
-    })
+    super::tray::close();
+    super::share::remove_menu()?;
+    delete_run_value(TRAY_VALUE)?;
+    delete_run_value(VALUE_NAME)
 }
 
 pub fn describe() -> String {

@@ -42,6 +42,23 @@ impl fmt::Display for Version {
     }
 }
 
+/// What a check found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    UpToDate(Version),
+    /// A newer version is being installed (the message says how far it got).
+    Updating(String),
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::UpToDate(v) => write!(f, "最新版です (v{v})"),
+            Outcome::Updating(message) => f.write_str(message),
+        }
+    }
+}
+
 /// Records the time of the last check (its modification time), next to the config.
 pub fn stamp_path(config_path: &Path) -> PathBuf {
     config_path.with_file_name("update-check")
@@ -50,7 +67,7 @@ pub fn stamp_path(config_path: &Path) -> PathBuf {
 /// Looks for a newer release and starts installing it. `auto` is the scheduled run: it does
 /// nothing (`Ok(None)`) when this copy cannot update itself, automatic updates are off or the
 /// last check was recent.
-pub fn check(config_path: &Path, auto: bool) -> Result<Option<String>> {
+pub fn check(config_path: &Path, auto: bool) -> Result<Option<Outcome>> {
     let stamp = stamp_path(config_path);
     if auto
         && (!Config::load(config_path).unwrap_or_default().auto_update
@@ -63,15 +80,15 @@ pub fn check(config_path: &Path, auto: bool) -> Result<Option<String>> {
     let _ = fs::write(&stamp, latest.to_string());
     let current = Version::current();
     if latest <= current {
-        return Ok(Some(format!("最新版です (v{current})")));
+        return Ok(Some(Outcome::UpToDate(current)));
     }
-    platform::update::install(latest, auto).map(Some)
+    platform::update::install(latest, auto).map(|message| Some(Outcome::Updating(message)))
 }
 
 /// Logs what a scheduled check did.
-pub fn log_result(result: Result<Option<String>>) {
+pub fn log_result(result: Result<Option<Outcome>>) {
     match result {
-        Ok(Some(message)) => crate::info!("アップデート: {message}"),
+        Ok(Some(outcome)) => crate::info!("アップデート: {outcome}"),
         Ok(None) => {}
         Err(e) => crate::warn!("アップデートを確認できません: {e:#}"),
     }

@@ -236,9 +236,16 @@ unsafe extern "C" {
 
 pub type DispatchQueue = *mut c_void;
 
+/// The main thread's queue (`dispatch_get_main_queue()`).
+pub fn main_queue() -> DispatchQueue {
+    (&raw const _dispatch_main_q).cast_mut()
+}
+
 unsafe extern "C" {
     pub fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> DispatchQueue;
     pub fn dispatch_sync_f(queue: DispatchQueue, context: *mut c_void, work: extern "C" fn(*mut c_void));
+    pub fn dispatch_async_f(queue: DispatchQueue, context: *mut c_void, work: extern "C" fn(*mut c_void));
+    static _dispatch_main_q: c_void;
     pub fn dispatch_release(object: *mut c_void);
 }
 

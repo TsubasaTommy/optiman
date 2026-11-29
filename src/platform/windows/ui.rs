@@ -39,11 +39,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::{ensure_com, image, take_co_string, wide};
+use crate::LockUnpoisoned;
 use crate::app::{self, Settings, ui_text as text};
 use crate::config::{Config, DEFAULT_EFFORT, EFFORT_RANGE, Quality};
 
 const WIDTH: i32 = 560;
-const HEIGHT: i32 = 584;
+const HEIGHT: i32 = 626;
 
 const ID_ADD_INCLUDE: u16 = 101;
 const ID_REMOVE_INCLUDE: u16 = 102;
@@ -54,6 +55,7 @@ const ID_INSTALL_EXTENSION: u16 = 105;
 const ID_QUALITY: u16 = 110;
 const ID_AUTO_UPDATE: u16 = 106;
 const ID_TRAY_ICON: u16 = 107;
+const ID_CHECK_UPDATE: u16 = 108;
 const ID_SLIDER: u16 = 201;
 const ID_INCLUDE_LIST: u16 = 202;
 const ID_EXCLUDE_LIST: u16 = 203;
@@ -61,6 +63,11 @@ const ID_EXCLUDE_LIST: u16 = 203;
 const TBM_GETPOS: u32 = 0x0400;
 /// Posted by the extension installer thread; `wparam` is 1 on success.
 const WM_EXTENSION_DONE: u32 = WM_APP + 1;
+/// Posted by the update check thread; the result waits in [`UPDATE_RESULT`].
+const WM_UPDATE_DONE: u32 = WM_APP + 2;
+
+static UPDATE_RESULT: std::sync::Mutex<Option<Result<Option<crate::update::Outcome>, String>>> =
+    std::sync::Mutex::new(None);
 
 /// A child control and its frame in 96-DPI units (x, y, width, height).
 struct Child {
@@ -85,6 +92,7 @@ struct Ui {
     exclude_list: Cell<HWND>,
     hint_label: Cell<HWND>,
     extension_button: Cell<HWND>,
+    update_button: Cell<HWND>,
 }
 
 thread_local! {
@@ -244,8 +252,10 @@ impl Ui {
         self.tray_icon.set(self.checkbox(text::TRAY_ICON, ID_TRAY_ICON, cfg.tray_icon, [20, 514, 300, 22]));
         self.auto_update.set(self.checkbox(text::AUTO_UPDATE, ID_AUTO_UPDATE, cfg.auto_update, [20, 540, 300, 22]));
 
-        self.button(text::CANCEL, IDCANCEL.0 as u16, [330, 536, 100, 30]);
-        self.button(text::SAVE, IDOK.0 as u16, [440, 536, 100, 30]);
+        self.update_button.set(self.button(text::CHECK_UPDATE, ID_CHECK_UPDATE, [330, 536, 210, 30]));
+
+        self.button(text::CANCEL, IDCANCEL.0 as u16, [330, 578, 100, 30]);
+        self.button(text::SAVE, IDOK.0 as u16, [440, 578, 100, 30]);
         self.refresh_lists();
     }
 
@@ -347,6 +357,44 @@ impl Ui {
         }
     }
 
+    /// Checks on another thread; the window stays responsive.
+    fn check_update(&self) {
+        let button = self.update_button.get();
+        unsafe {
+            let _ = EnableWindow(button, false);
+        }
+        set_text(button, text::CHECKING_UPDATE);
+        let window = self.window.get().0 as isize;
+        let config = self.config_path.clone();
+        std::thread::spawn(move || {
+            let result = crate::update::check(&config, false).map_err(|e| format!("{e:#}"));
+            *UPDATE_RESULT.lock_unpoisoned() = Some(result);
+            unsafe {
+                let _ = PostMessageW(Some(HWND(window as *mut c_void)), WM_UPDATE_DONE, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn update_done(&self) {
+        let window = self.window.get();
+        let button = self.update_button.get();
+        unsafe {
+            let _ = EnableWindow(button, true);
+        }
+        set_text(button, text::CHECK_UPDATE);
+        match UPDATE_RESULT.lock_unpoisoned().take() {
+            // The setup program replaces this executable: close so it is not in use.
+            Some(Ok(Some(crate::update::Outcome::Updating(_)))) => unsafe {
+                let _ = DestroyWindow(window);
+            },
+            Some(Ok(outcome)) => {
+                message_box(window, &outcome.map(|o| o.to_string()).unwrap_or_default(), MB_ICONINFORMATION)
+            }
+            Some(Err(e)) => message_box(window, &format!("{}:\n{e}", text::UPDATE_FAILED), MB_ICONERROR),
+            None => {}
+        }
+    }
+
     fn install_extension(&self) {
         let button = self.extension_button.get();
         unsafe {
@@ -408,6 +456,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 ID_ADD_EXCLUDE => ui.add_folder(false),
                 ID_REMOVE_EXCLUDE => ui.remove_selected(false),
                 ID_INSTALL_EXTENSION => ui.install_extension(),
+                ID_CHECK_UPDATE => ui.check_update(),
                 id if (ID_QUALITY..ID_QUALITY + Quality::ALL.len() as u16).contains(&id) => {
                     ui.quality_changed(usize::from(id - ID_QUALITY))
                 }
@@ -421,6 +470,10 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_EXTENSION_DONE => {
             ui.extension_done(wparam.0 == 1);
+            LRESULT(0)
+        }
+        WM_UPDATE_DONE => {
+            ui.update_done();
             LRESULT(0)
         }
         WM_DPICHANGED => {
@@ -502,6 +555,7 @@ pub fn run_settings(config_path: &Path) -> Result<()> {
         exclude_list: Cell::new(HWND::default()),
         hint_label: Cell::new(HWND::default()),
         extension_button: Cell::new(HWND::default()),
+        update_button: Cell::new(HWND::default()),
     });
 
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;

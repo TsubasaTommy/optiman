@@ -7,6 +7,7 @@ pub mod fsutil;
 pub mod image;
 pub mod paths;
 pub mod power;
+pub mod share;
 pub mod tray;
 pub mod ui;
 pub mod update;
@@ -26,5 +27,3 @@ pub fn on_agent_start(spec: &AgentSpec) {
         crate::warn!("登録を更新できません: {e:#}");
     }
 }
-
-pub fn on_agent_exit() {}

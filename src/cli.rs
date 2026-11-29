@@ -15,10 +15,11 @@ use crate::config::{self, Config, EFFORT_RANGE, OriginalPolicy, Quality};
 use crate::convert::{ConvertCtx, Outcome, convert_guarded, default_threads, human};
 use crate::daemon::{self, state_path_for};
 use crate::filter::Filter;
+use crate::image::ExportFormat;
 use crate::platform::{self, autostart, paths};
 use crate::state::State;
 use crate::walk::walk;
-use crate::{APP_NAME, DISPLAY_NAME, VERSION, logger, restore, update};
+use crate::{APP_NAME, DISPLAY_NAME, VERSION, logger, restore, share, update};
 
 /// How long an on-demand (launchd) run stays alive after the last activity.
 const ON_DEMAND_IDLE_EXIT: Duration = Duration::from_secs(5);
@@ -69,6 +70,17 @@ pub enum Command {
     Restore(RestoreArgs),
     /// 設定ファイルの場所と内容を表示する
     Config,
+    /// JPEG XL を PNG か JPEG にしてクリップボードにコピーする (JPEG XL を表示できないアプリに貼るとき)
+    Copy {
+        /// JPEG XL ファイル
+        file: PathBuf,
+        /// 形式 (JPEG から変換したものは、jpeg で元の JPEG そのものになります)
+        #[arg(long, value_enum, default_value = "png")]
+        format: ExportFormat,
+        /// (右クリックメニュー用) エラーをダイアログで表示する
+        #[arg(long, hide = true)]
+        dialog: bool,
+    },
     /// 新しいバージョンがあれば更新する
     Update {
         /// (自動実行用) 自動アップデートがオンで、前回の確認から時間がたっているときだけ確認する
@@ -219,6 +231,13 @@ pub fn main() -> i32 {
         Command::Convert(args) => convert(&config_path, args),
         Command::Restore(args) => restore_cmd(&config_path, args),
         Command::Config => show_config(&config_path),
+        Command::Copy { file, format, dialog } => {
+            let result = share::copy(&file, format);
+            if dialog && let Err(e) = &result {
+                platform::ui::alert(&format!("コピーできませんでした: {e:#}"));
+            }
+            result
+        }
         Command::Update { auto: true } => {
             if let Err(e) = logger::init_file(log_path_for(&config_path)) {
                 eprintln!("ログファイルを開けません: {e}");
@@ -287,9 +306,7 @@ pub fn run_agent(config_path: &Path, log_stderr: bool, on_demand: bool) -> i32 {
         platform::on_agent_start(&spec);
     }
     let opts = daemon::Options { exit_when_idle: on_demand.then_some(ON_DEMAND_IDLE_EXIT) };
-    let result = daemon::run(cfg, config_path, opts);
-    platform::on_agent_exit();
-    if let Err(e) = result {
+    if let Err(e) = daemon::run(cfg, config_path, opts) {
         crate::error!("{e:#}");
     }
     0

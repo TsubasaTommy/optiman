@@ -152,6 +152,7 @@ pub fn install(spec: &AgentSpec, start_now: bool) -> Result<()> {
     fs::create_dir_all(&spec.log_dir).ok();
     fs::write(&path, plist(spec)).with_context(|| format!("書き込めません: {}", path.display()))?;
     install_app_bundle(&app_bundle_path(), &spec.exe)?;
+    super::share::install_menu(&spec.exe)?;
     sync_jobs(spec)?;
     let _ = launchctl(&["bootout", &service()]);
     if start_now {
@@ -187,6 +188,7 @@ pub fn uninstall() -> Result<()> {
     stop()?;
     sync_job(UPDATE_JOB, None)?;
     sync_job(TRAY_JOB, None)?;
+    super::share::remove_menu()?;
     let path = plist_path();
     if path.exists() {
         fs::remove_file(&path).with_context(|| format!("削除できません: {}", path.display()))?;
@@ -263,6 +265,7 @@ pub fn refresh(spec: &AgentSpec) -> Result<()> {
     if needs_refresh(&app, &spec.exe) {
         install_app_bundle(&app, &spec.exe)?;
     }
+    super::share::install_menu(&spec.exe)?;
     sync_jobs(spec)
 }
 

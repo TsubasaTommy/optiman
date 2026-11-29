@@ -355,8 +355,17 @@ pub struct Decoded {
 /// Decodes the whole file with jxl-rs into samples as stored (original colour space and bit
 /// depth, alpha as-is, orientation not applied). `gray`/`alpha` choose the channel layout.
 pub fn decode_exact(data: &[u8], gray: bool, alpha: bool) -> Result<Decoded, String> {
+    decode(data, gray, alpha, false)
+}
+
+/// Decodes for showing elsewhere: 8-bit RGBA, turned upright (orientation 1), colour profile kept.
+pub fn decode_upright(data: &[u8]) -> Result<Decoded, String> {
+    decode(data, false, true, true)
+}
+
+fn decode(data: &[u8], gray: bool, alpha: bool, upright: bool) -> Result<Decoded, String> {
     let mut options = JxlDecoderOptions::default();
-    options.adjust_orientation = false;
+    options.adjust_orientation = upright;
     options.max_profile_level = ProfileLevel::Main10;
     let mut decoder = JxlDecoder::new(options);
     let mut input: &[u8] = data;
@@ -376,7 +385,7 @@ pub fn decode_exact(data: &[u8], gray: bool, alpha: bool) -> Result<Decoded, Str
                 let info = decoder.basic_info().ok_or("画像情報がありません")?;
                 let (w, h) = info.size;
                 bits = info.bit_depth.bits_per_sample();
-                orientation = info.orientation as u16;
+                orientation = if upright { 1 } else { info.orientation as u16 };
                 let extra = info.extra_channels.len();
                 let color_type = match (gray, alpha) {
                     (true, false) => JxlColorType::Grayscale,
@@ -384,6 +393,9 @@ pub fn decode_exact(data: &[u8], gray: bool, alpha: bool) -> Result<Decoded, Str
                     (false, false) => JxlColorType::Rgb,
                     (false, true) => JxlColorType::Rgba,
                 };
+                if upright {
+                    bits = 8;
+                }
                 let data_format = if bits > 8 {
                     JxlDataFormat::U16 { endianness: Endianness::native(), bit_depth: 16 }
                 } else {

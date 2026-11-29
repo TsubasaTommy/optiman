@@ -9,30 +9,31 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HGLOBAL, WINCODEC_ERR_COMPONENTINITIALIZEFAILURE, WINCODEC_ERR_COMPONENTNOTFOUND};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppCMYK,
-    GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppPRGBA, GUID_WICPixelFormat32bppRGBA,
-    GUID_WICPixelFormat40bppCMYKAlpha, GUID_WICPixelFormat64bppCMYK, GUID_WICPixelFormat64bppPBGRA,
-    GUID_WICPixelFormat64bppPRGBA, GUID_WICPixelFormat64bppRGBA, GUID_WICPixelFormat80bppCMYKAlpha, IWICBitmapDecoder,
-    IWICBitmapFrameDecode, IWICColorContext, IWICImagingFactory, IWICPalette, IWICPixelFormatInfo2, IWICStream,
-    WICBitmapDitherTypeNone, WICBitmapEncoderNoCache, WICBitmapPaletteTypeCustom, WICColorContextProfile,
-    WICDecodeMetadataCacheOnDemand, WICPixelFormatNumericRepresentationFixed, WICPixelFormatNumericRepresentationFloat,
+    CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng, GUID_WICPixelFormat24bppBGR,
+    GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppCMYK, GUID_WICPixelFormat32bppPBGRA,
+    GUID_WICPixelFormat32bppPRGBA, GUID_WICPixelFormat32bppRGBA, GUID_WICPixelFormat40bppCMYKAlpha,
+    GUID_WICPixelFormat64bppCMYK, GUID_WICPixelFormat64bppPBGRA, GUID_WICPixelFormat64bppPRGBA,
+    GUID_WICPixelFormat64bppRGBA, GUID_WICPixelFormat80bppCMYKAlpha, IWICBitmapDecoder, IWICBitmapFrameDecode,
+    IWICColorContext, IWICImagingFactory, IWICPalette, IWICPixelFormatInfo2, IWICStream, WICBitmapDitherTypeNone,
+    WICBitmapEncoderNoCache, WICBitmapPaletteTypeCustom, WICColorContextProfile, WICDecodeMetadataCacheOnDemand,
+    WICPixelFormatNumericRepresentationFixed, WICPixelFormatNumericRepresentationFloat,
     WICPixelFormatNumericRepresentationIndexed,
 };
 use windows::Win32::System::Com::StructuredStorage::{
-    CreateStreamOnHGlobal, GetHGlobalFromStream, PROPVARIANT, PropVariantClear,
+    CreateStreamOnHGlobal, GetHGlobalFromStream, PROPBAG2, PROPVARIANT, PropVariantClear,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-use windows::Win32::System::Variant::VT_UI2;
+use windows::Win32::System::Variant::{VARIANT, VT_UI2};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{GUID, Interface, PCWSTR, w};
+use windows::core::{GUID, Interface, PCWSTR, PWSTR, w};
 
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use super::{ensure_com, reg_string, wide};
-use crate::image::{ColorInfo, SourceImage};
+use crate::image::{ColorInfo, ExportFormat, JPEG_QUALITY, SourceImage};
 use crate::jxl::EncodeError;
 use crate::{exif, metadata};
 
@@ -286,44 +287,57 @@ pub fn open_store_page() {
     }
 }
 
-/// Writes decoded RGBA samples as PNG with WIC, keeping the exact values and colour profile.
-pub fn encode_png(img: &crate::jxl::Decoded) -> Result<Vec<u8>, String> {
+/// Writes decoded RGBA samples with WIC and the colour profile. PNG keeps the exact values;
+/// JPEG (8-bit, for sharing) has no alpha, so the caller flattens it first.
+pub fn encode(img: &crate::jxl::Decoded, format: ExportFormat) -> Result<Vec<u8>, String> {
     if img.channels != 4 {
-        return Err("RGBA 以外は PNG に書き出せません".into());
+        return Err("RGBA 以外は書き出せません".into());
     }
     let msg = |e: windows::core::Error| e.message();
-    unsafe {
-        let factory = factory().map_err(msg)?;
-        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).map_err(msg)?;
-        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).map_err(msg)?;
-        encoder.Initialize(&stream, WICBitmapEncoderNoCache).map_err(msg)?;
-        let mut frame = None;
-        let mut props = None;
-        encoder.CreateNewFrame(&mut frame, &mut props).map_err(msg)?;
-        let frame = frame.ok_or("PNG フレームを作成できません")?;
-        frame.Initialize(props.as_ref()).map_err(msg)?;
-        frame.SetSize(img.width, img.height).map_err(msg)?;
-        // 8-bit PNG frames take BGRA; swizzle so the stored values stay identical.
-        let (mut format, pixels) = if img.bits > 8 {
-            (GUID_WICPixelFormat64bppRGBA, img.pixels.clone())
-        } else {
+    // PNG frames take BGRA (8-bit) or RGBA (16-bit); the JPEG encoder takes BGR.
+    let (container, mut pixel_format, pixels, stride) = match format {
+        ExportFormat::Png if img.bits > 8 => {
+            (GUID_ContainerFormatPng, GUID_WICPixelFormat64bppRGBA, img.pixels.clone(), img.width * 8)
+        }
+        ExportFormat::Png => {
             let mut bgra = img.pixels.clone();
             for px in bgra.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
-            (GUID_WICPixelFormat32bppBGRA, bgra)
-        };
-        let wanted = format;
-        frame.SetPixelFormat(&mut format).map_err(msg)?;
-        if format != wanted {
-            return Err("PNG エンコーダが画素形式を受け付けません".into());
+            (GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA, bgra, img.width * 4)
+        }
+        ExportFormat::Jpeg if img.bits <= 8 => {
+            let bgr = img.pixels.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [b, g, r]).collect();
+            (GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, bgr, img.width * 3)
+        }
+        ExportFormat::Jpeg => return Err("16 bit の画像は JPEG に書き出せません".into()),
+    };
+    unsafe {
+        let factory = factory().map_err(msg)?;
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).map_err(msg)?;
+        let encoder = factory.CreateEncoder(&container, std::ptr::null()).map_err(msg)?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache).map_err(msg)?;
+        let mut frame = None;
+        let mut props = None;
+        encoder.CreateNewFrame(&mut frame, &mut props).map_err(msg)?;
+        let frame = frame.ok_or("フレームを作成できません")?;
+        if let (ExportFormat::Jpeg, Some(props)) = (format, &props) {
+            let name = w!("ImageQuality");
+            let option = PROPBAG2 { pstrName: PWSTR(name.as_ptr().cast_mut()), ..Default::default() };
+            props.Write(1, &option, &VARIANT::from(JPEG_QUALITY)).map_err(msg)?;
+        }
+        frame.Initialize(props.as_ref()).map_err(msg)?;
+        frame.SetSize(img.width, img.height).map_err(msg)?;
+        let wanted = pixel_format;
+        frame.SetPixelFormat(&mut pixel_format).map_err(msg)?;
+        if pixel_format != wanted {
+            return Err("エンコーダが画素形式を受け付けません".into());
         }
         if let Some(icc) = &img.icc {
             let ctx = factory.CreateColorContext().map_err(msg)?;
             ctx.InitializeFromMemory(icc).map_err(msg)?;
             let _ = frame.SetColorContexts(&[Some(ctx)]);
         }
-        let stride = img.width * 4 * if img.bits > 8 { 2 } else { 1 };
         frame.WritePixels(img.height, stride, &pixels).map_err(msg)?;
         frame.Commit().map_err(msg)?;
         encoder.Commit().map_err(msg)?;
@@ -331,7 +345,7 @@ pub fn encode_png(img: &crate::jxl::Decoded) -> Result<Vec<u8>, String> {
         let size = GlobalSize(hglobal);
         let ptr = GlobalLock(hglobal);
         if ptr.is_null() {
-            return Err("PNG データを取得できません".into());
+            return Err("画像データを取得できません".into());
         }
         let out = std::slice::from_raw_parts(ptr.cast::<u8>(), size).to_vec();
         let _ = GlobalUnlock(hglobal);

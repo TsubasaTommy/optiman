@@ -428,3 +428,16 @@ pub fn run_settings(config_path: &Path) -> Result<()> {
     app.run();
     Ok(())
 }
+
+/// An error for an action started outside a window (a Finder Quick Action).
+pub fn alert(message: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(crate::DISPLAY_NAME));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.runModal();
+}

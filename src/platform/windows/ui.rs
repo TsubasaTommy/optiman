@@ -569,3 +569,8 @@ pub fn run_settings(config_path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// An error for an action started outside a window (the Explorer right-click menu).
+pub fn alert(message: &str) {
+    message_box(HWND::default(), message, MB_ICONERROR);
+}

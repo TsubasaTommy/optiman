@@ -53,7 +53,7 @@ brew install tsubasatommy/tap/optiman
 optiman install
 ```
 
-`install` で、変換するフォルダ (既定は `~/Pictures`。写真ライブラリの中身は対象外)、元ファイルの扱い、既存の写真も変換するかを聞かれます。設定画面は、メニューバーのアイコン、`~/Applications/Optiman.app`、`optiman settings` のどれからでも開けます。
+`install` で、変換するフォルダ (既定は `~/Pictures`。写真ライブラリの中身は対象外)、元ファイルの扱い、既存の写真も変換するかを聞かれます。設定画面は、メニューバーのアイコン、`~/Applications/Optiman.app`、`optiman settings` のどれからでも開けます。メニューバーのアイコンからは、変換の停止と再開もできます。
 
 Homebrew を使わない場合は、次を実行します。最新リリースをダウンロードし、SHA256 を確かめてから `~/.local/bin` に置きます。
 
@@ -65,7 +65,7 @@ curl -fsSL https://tsubasatommy.github.io/optiman/install.sh | sh
 
 [Optiman-Setup.exe をダウンロード](https://github.com/TsubasaTommy/optiman/releases/latest/download/Optiman-Setup.exe)
 
-x64 と ARM64 の両方に対応したユーザー単位のインストーラーで、管理者権限は要りません。インストール中に、元ファイルの扱いと既存の写真も変換するかを選びます。設定画面は、タスクトレイのアイコンかスタートメニューの「Optiman」から開けます。コマンド (`status`、`restore` など) は PATH に追加されます。
+x64 と ARM64 の両方に対応したユーザー単位のインストーラーで、管理者権限は要りません。インストール中に、元ファイルの扱いと既存の写真も変換するかを選びます。設定画面は、タスクトレイのアイコン (クリック) かスタートメニューの「Optiman」から開けます。タスクトレイのアイコンを右クリックすると、変換の停止と再開もできます。コマンド (`status`、`restore` など) は PATH に追加されます。
 
 > [!NOTE]
 > インストーラーにはコード署名をしていません (証明書が有料のため)。ブラウザでダウンロードすると SmartScreen の警告が出ることがあります。その場合は [SHA256SUMS.txt](https://github.com/TsubasaTommy/optiman/releases/latest/download/SHA256SUMS.txt) でハッシュを確かめてから、「詳細情報」を押して「実行」を選んでください。下の PowerShell や winget で入れると警告は出ません。
@@ -95,6 +95,16 @@ winget install TsubasaTommy.Optiman
 ```powershell
 winget install --id 9MZPRTH5C0TB --source msstore
 ```
+
+## JPEG XL を表示できないアプリに送るとき
+
+Discord や X など、JPEG XL をまだ表示できないアプリに送るときは、.jxl ファイルを右クリックして「PNG でコピー」か「JPEG でコピー」を選び、送り先に貼り付けます。
+
+- クリップボードには、画像と、その画像のファイルの両方が入ります。画像を貼れるアプリにもファイルを貼れるアプリにも、そのまま貼れます。
+- 「JPEG でコピー」は、JPEG から変換した写真なら元の JPEG そのものになります。それ以外は画質 90 の JPEG です (透明な部分は白)。
+- 「PNG でコピー」は劣化しませんが、写真だとファイルが大きくなります。送り先にサイズの上限があるなら「JPEG でコピー」を使ってください。
+- Windows 11 では右クリックメニューの「その他のオプションを確認」の中に、macOS (14 以降) では Finder の右クリックメニューの「クイックアクション」の中にあります。
+- コマンドでは `optiman copy <ファイル> --format png|jpeg` です。
 
 ## 変換の仕様
 
@@ -128,7 +138,7 @@ winget install --id 9MZPRTH5C0TB --source msstore
 | Windows x64 | 30 秒間で 0 ms | 1 本 | 2.3 MB |
 | Windows ARM64 | 30 秒間で 0 ms | 2 本 | 2.8 MB |
 
-CI では、macOS と Windows の両方で、待機中に CPU 時間が増えないことを確かめています (`scripts/idle-check.sh`、`scripts/idle-check.ps1`)。Windows でインストーラーから入れた場合は、タスクトレイのアイコンと自動アップデートのために、眠って待つスレッドが 2 本増えます。メニューバーやタスクトレイのアイコンは、設定画面でオフにできます。
+CI では、macOS と Windows の両方で、待機中に CPU 時間が増えないことを確かめています (`scripts/idle-check.sh`、`scripts/idle-check.ps1`)。Windows でインストーラーから入れた場合は、自動アップデートのために眠って待つスレッドが 1 本増えます。タスクトレイのアイコンは、クリックを待つだけの小さな別プロセスです。メニューバーやタスクトレイのアイコンは、設定画面でオフにできます。
 
 | | macOS | Windows |
 |---|---|---|
@@ -166,6 +176,7 @@ CI では、macOS と Windows の両方で、待機中に CPU 時間が増えな
 | `restore <パス>...` | JPEG XL から元のファイルを復元します (`--delete-jxl` で、復元できた .jxl を削除) |
 | `start` `stop` `restart` | 監視を開始、停止、再起動します (設定ファイルを手で編集したとき) |
 | `config` | 設定ファイルの場所と内容を表示します |
+| `copy <ファイル>` | JPEG XL を PNG (`--format jpeg` で JPEG) にしてクリップボードにコピーします |
 | `update` | 新しいバージョンがあれば、今すぐ更新します |
 | `uninstall [--purge]` | 自動起動を解除します。`--purge` で設定、状態、ログも消します |
 

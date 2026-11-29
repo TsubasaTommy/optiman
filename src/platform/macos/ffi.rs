@@ -55,6 +55,7 @@ pub struct CFArrayCallBacks {
 
 pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 pub const kCFNumberSInt64Type: CFIndex = 4;
+pub const kCFNumberFloat32Type: CFIndex = 5;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -96,6 +97,7 @@ unsafe extern "C" {
     pub fn CFDictionarySetValue(dict: CFMutableDictionaryRef, key: *const c_void, value: *const c_void);
 
     pub fn CFNumberGetValue(number: CFNumberRef, the_type: CFIndex, value_ptr: *mut c_void) -> Boolean;
+    pub fn CFNumberCreate(alloc: CFAllocatorRef, the_type: CFIndex, value_ptr: *const c_void) -> CFNumberRef;
 
     pub fn CFArrayCreate(
         alloc: CFAllocatorRef,
@@ -111,6 +113,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub static kCGImagePropertyOrientation: CFStringRef;
     pub static kCGImageSourceShouldCacheImmediately: CFStringRef;
+    pub static kCGImageDestinationLossyCompressionQuality: CFStringRef;
 
     pub fn CGImageSourceCreateWithData(data: CFDataRef, options: CFDictionaryRef) -> CGImageSourceRef;
     pub fn CGImageSourceGetStatus(src: CGImageSourceRef) -> i32;

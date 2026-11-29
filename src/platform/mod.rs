@@ -1,6 +1,6 @@
 //! OS-specific code. Each platform module exposes the same submodules:
-//! `paths`, `events`, `image`, `fsutil`, `power`, `autostart`, `ui` and `update`, plus the
-//! `on_agent_start` / `on_agent_exit` hooks of the resident agent.
+//! `paths`, `events`, `image`, `fsutil`, `power`, `autostart`, `ui`, `tray`, `share` and `update`, plus
+//! the `on_agent_start` hook of the agent.
 
 use std::fs::{File, FileTimes, Metadata};
 use std::io;
@@ -41,13 +41,13 @@ cfg_select! {
     target_os = "macos" => {
         mod macos;
         pub use macos::{
-            autostart, events, fsutil, image, on_agent_exit, on_agent_start, paths, power, tray, ui, update,
+            autostart, events, fsutil, image, on_agent_start, paths, power, share, tray, ui, update,
         };
     }
     windows => {
         mod windows;
         pub use self::windows::{
-            autostart, events, fsutil, image, on_agent_exit, on_agent_start, paths, power, ui, update,
+            autostart, events, fsutil, image, on_agent_start, paths, power, share, tray, ui, update,
         };
     }
     _ => {

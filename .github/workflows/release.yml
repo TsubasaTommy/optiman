@@ -239,9 +239,16 @@ jobs:
             throw "autostart entry was not registered"
           }
           Start-Sleep -Seconds 3
-          $agent = Get-Process "optiman-agent" -ErrorAction SilentlyContinue
-          if (-not $agent) { throw "the agent is not running" }
-          "agent: threads $($agent.Threads.Count), private $([math]::Round($agent.PrivateMemorySize64 / 1MB, 1)) MB"
+          # Two optiman-agent.exe run: the resident agent, and the tray icon (started with `tray`).
+          $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'optiman-agent.exe'")
+          $tray = $procs | Where-Object { $_.CommandLine -match '\stray(\s|$)' } | Select-Object -First 1
+          $main = $procs | Where-Object { $_.CommandLine -notmatch '\stray(\s|$)' } | Select-Object -First 1
+          if (-not $main) { throw "the agent is not running" }
+          if (-not $tray) { throw "the tray icon is not running" }
+          foreach ($p in @(@{ Name = "agent"; Id = $main.ProcessId }, @{ Name = "tray"; Id = $tray.ProcessId })) {
+            $proc = Get-Process -Id $p.Id
+            "$($p.Name): threads $($proc.Threads.Count), private $([math]::Round($proc.PrivateMemorySize64 / 1MB, 1)) MB"
+          }
           & "$app\optiman.exe" status
 
           $u = Start-Process -Wait -PassThru -FilePath "$app\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
@@ -250,8 +257,8 @@ jobs:
           if (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "optiman" -ErrorAction SilentlyContinue) {
             throw "autostart entry was not removed"
           }
-          if (Get-Process "optiman-agent" -ErrorAction SilentlyContinue) { throw "the agent is still running" }
-          "OK: install, autostart, agent start, uninstall"
+          if (Get-Process "optiman-agent" -ErrorAction SilentlyContinue) { throw "the agent or the tray is still running" }
+          "OK: install, autostart, agent and tray start, uninstall"
 
       - uses: actions/upload-artifact@v7
         with:

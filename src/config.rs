@@ -144,7 +144,8 @@ pub struct Config {
     pub exclude: Vec<String>,
     /// Install new releases automatically (checked about once a day).
     pub auto_update: bool,
-    /// An icon in the notification area (Windows) or the menu bar (macOS) that opens the settings.
+    /// An icon in the notification area (Windows) or the menu bar (macOS): opens the settings, and
+    /// stops or resumes conversion.
     pub tray_icon: bool,
 }
 
@@ -185,7 +186,7 @@ const HEADER: &str = "\
 # extensions      対象の拡張子 (RAW は指定できません)
 # exclude         除外するフォルダ/ファイル名のパターン (* と ? が使えます)
 # auto_update     新しいバージョンを自動でインストールする (1 日 1 回確認。既定 true)
-# tray_icon       タスクトレイ (macOS ではメニューバー) にアイコンを出す。クリックで設定画面を開く (既定 true)
+# tray_icon       タスクトレイ (macOS ではメニューバー) にアイコンを出す。設定画面を開いたり変換を止めたりできる (既定 true)
 
 ";
 

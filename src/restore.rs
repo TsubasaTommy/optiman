@@ -23,10 +23,13 @@ pub fn restore_file(path: &Path, delete_jxl: bool) -> Result<PathBuf> {
     let data = fs::read(path).with_context(|| format!("読み込めません: {}", path.display()))?;
     let md = fs::metadata(path)?;
     let (bytes, ext) = match jxl::reconstruct_jpeg(&data).map_err(|e| anyhow!(e))? {
-        Some(jpeg) => (jpeg, "jpg"),
+        Some(jpeg) => (jpeg, ExportFormat::Jpeg.extension()),
         None => {
             let decoded = jxl::decode_exact(&data, false, true).map_err(|e| anyhow!(e))?;
-            (platform::image::encode(&decoded, ExportFormat::Png).map_err(|e| anyhow!(e))?, "png")
+            (
+                platform::image::encode(&decoded, ExportFormat::Png).map_err(|e| anyhow!(e))?,
+                ExportFormat::Png.extension(),
+            )
         }
     };
     if bytes.is_empty() {

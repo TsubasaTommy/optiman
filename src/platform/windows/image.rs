@@ -33,7 +33,7 @@ use windows::core::{GUID, Interface, PCWSTR, PWSTR, w};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use super::{ensure_com, reg_string, wide};
-use crate::image::{ColorInfo, ExportFormat, JPEG_QUALITY, SourceImage};
+use crate::image::{ColorInfo, ExportFormat, JPEG_QUALITY, SourceImage, flatten_onto_white};
 use crate::jxl::EncodeError;
 use crate::{exif, metadata};
 
@@ -288,7 +288,7 @@ pub fn open_store_page() {
 }
 
 /// Writes decoded RGBA samples with WIC and the colour profile. PNG keeps the exact values;
-/// JPEG (8-bit, for sharing) has no alpha, so the caller flattens it first.
+/// JPEG (8-bit, for sharing) has no alpha, so transparency is composited onto white.
 pub fn encode(img: &crate::jxl::Decoded, format: ExportFormat) -> Result<Vec<u8>, String> {
     if img.channels != 4 {
         return Err("RGBA 以外は書き出せません".into());
@@ -307,7 +307,9 @@ pub fn encode(img: &crate::jxl::Decoded, format: ExportFormat) -> Result<Vec<u8>
             (GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA, bgra, img.width * 4)
         }
         ExportFormat::Jpeg if img.bits <= 8 => {
-            let bgr = img.pixels.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [b, g, r]).collect();
+            let flat = flatten_onto_white(&img.pixels);
+            let rgba = flat.as_deref().unwrap_or(&img.pixels);
+            let bgr = rgba.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [b, g, r]).collect();
             (GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, bgr, img.width * 3)
         }
         ExportFormat::Jpeg => return Err("16 bit の画像は JPEG に書き出せません".into()),

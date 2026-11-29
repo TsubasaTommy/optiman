@@ -64,34 +64,32 @@ pub fn stamp_path(config_path: &Path) -> PathBuf {
     config_path.with_file_name("update-check")
 }
 
-/// Looks for a newer release and starts installing it. `auto` is the scheduled run: it does
-/// nothing (`Ok(None)`) when this copy cannot update itself, automatic updates are off or the
-/// last check was recent.
-pub fn check(config_path: &Path, auto: bool) -> Result<Option<Outcome>> {
-    let stamp = stamp_path(config_path);
-    if auto
-        && (!Config::load(config_path).unwrap_or_default().auto_update
-            || !platform::update::can_install()
-            || !due(&stamp))
-    {
-        return Ok(None);
-    }
-    let latest = latest()?;
-    let _ = fs::write(&stamp, latest.to_string());
-    let current = Version::current();
-    if latest <= current {
-        return Ok(Some(Outcome::UpToDate(current)));
-    }
-    platform::update::install(latest, auto).map(|message| Some(Outcome::Updating(message)))
+/// Looks for a newer release now and starts installing it, showing the installer's progress.
+pub fn check(config_path: &Path) -> Result<Outcome> {
+    run(config_path, false)
 }
 
-/// Logs what a scheduled check did.
-pub fn log_result(result: Result<Option<Outcome>>) {
-    match result {
-        Ok(Some(outcome)) => crate::info!("アップデート: {outcome}"),
-        Ok(None) => {}
+/// The scheduled check: quiet, and only when automatic updates are on, this copy can update
+/// itself and the last check was a while ago. Logs what it did.
+pub fn scheduled(config_path: &Path) {
+    let wanted = Config::load(config_path).unwrap_or_default().auto_update && platform::update::can_install();
+    if !wanted || !due(&stamp_path(config_path)) {
+        return;
+    }
+    match run(config_path, true) {
+        Ok(outcome) => crate::info!("アップデート: {outcome}"),
         Err(e) => crate::warn!("アップデートを確認できません: {e:#}"),
     }
+}
+
+fn run(config_path: &Path, quiet: bool) -> Result<Outcome> {
+    let latest = latest()?;
+    let _ = fs::write(stamp_path(config_path), latest.to_string());
+    let current = Version::current();
+    if latest <= current {
+        return Ok(Outcome::UpToDate(current));
+    }
+    platform::update::install(latest, quiet).map(Outcome::Updating)
 }
 
 fn due(stamp: &Path) -> bool {
@@ -161,7 +159,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.toml");
         Config { auto_update: false, ..Config::default() }.save(&config).unwrap();
-        assert_eq!(check(&config, true).unwrap(), None);
+        scheduled(&config);
         assert!(!stamp_path(&config).exists(), "no network access when switched off");
     }
 }

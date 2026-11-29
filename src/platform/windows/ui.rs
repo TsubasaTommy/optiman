@@ -39,7 +39,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::{ensure_com, image, take_co_string, wide};
-use crate::LockUnpoisoned;
 use crate::app::{self, Settings, ui_text as text};
 use crate::config::{Config, DEFAULT_EFFORT, EFFORT_RANGE, Quality};
 
@@ -63,11 +62,10 @@ const ID_EXCLUDE_LIST: u16 = 203;
 const TBM_GETPOS: u32 = 0x0400;
 /// Posted by the extension installer thread; `wparam` is 1 on success.
 const WM_EXTENSION_DONE: u32 = WM_APP + 1;
-/// Posted by the update check thread; the result waits in [`UPDATE_RESULT`].
+/// Posted by the update check thread; `lparam` owns a boxed [`UpdateResult`].
 const WM_UPDATE_DONE: u32 = WM_APP + 2;
 
-static UPDATE_RESULT: std::sync::Mutex<Option<Result<Option<crate::update::Outcome>, String>>> =
-    std::sync::Mutex::new(None);
+type UpdateResult = Result<crate::update::Outcome, String>;
 
 /// A child control and its frame in 96-DPI units (x, y, width, height).
 struct Child {
@@ -367,31 +365,28 @@ impl Ui {
         let window = self.window.get().0 as isize;
         let config = self.config_path.clone();
         std::thread::spawn(move || {
-            let result = crate::update::check(&config, false).map_err(|e| format!("{e:#}"));
-            *UPDATE_RESULT.lock_unpoisoned() = Some(result);
+            let result: Box<UpdateResult> = Box::new(crate::update::check(&config).map_err(|e| format!("{e:#}")));
+            let result = LPARAM(Box::into_raw(result) as isize);
             unsafe {
-                let _ = PostMessageW(Some(HWND(window as *mut c_void)), WM_UPDATE_DONE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(window as *mut c_void)), WM_UPDATE_DONE, WPARAM(0), result);
             }
         });
     }
 
-    fn update_done(&self) {
+    fn update_done(&self, result: UpdateResult) {
         let window = self.window.get();
         let button = self.update_button.get();
         unsafe {
             let _ = EnableWindow(button, true);
         }
         set_text(button, text::CHECK_UPDATE);
-        match UPDATE_RESULT.lock_unpoisoned().take() {
+        match result {
             // The setup program replaces this executable: close so it is not in use.
-            Some(Ok(Some(crate::update::Outcome::Updating(_)))) => unsafe {
+            Ok(crate::update::Outcome::Updating(_)) => unsafe {
                 let _ = DestroyWindow(window);
             },
-            Some(Ok(outcome)) => {
-                message_box(window, &outcome.map(|o| o.to_string()).unwrap_or_default(), MB_ICONINFORMATION)
-            }
-            Some(Err(e)) => message_box(window, &format!("{}:\n{e}", text::UPDATE_FAILED), MB_ICONERROR),
-            None => {}
+            Ok(outcome) => message_box(window, &outcome.to_string(), MB_ICONINFORMATION),
+            Err(e) => message_box(window, &format!("{}:\n{e}", text::UPDATE_FAILED), MB_ICONERROR),
         }
     }
 
@@ -473,7 +468,9 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         WM_UPDATE_DONE => {
-            ui.update_done();
+            // SAFETY: posted by `check_update` with a leaked `Box<UpdateResult>`, taken back once.
+            let result = unsafe { Box::from_raw(lparam.0 as *mut UpdateResult) };
+            ui.update_done(*result);
             LRESULT(0)
         }
         WM_DPICHANGED => {

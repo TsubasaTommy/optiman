@@ -137,10 +137,10 @@ define_class!(
             };
             match app::save_settings(&self.ivars().config_path, &settings) {
                 Ok(_) => {
-                    self.alert(text::SAVED, text::SAVED_DETAIL);
+                    show_alert(self.mtm(), text::SAVED, text::SAVED_DETAIL);
                     NSApplication::sharedApplication(self.mtm()).terminate(None);
                 }
-                Err(e) => self.alert(text::SAVE_FAILED, &format!("{e:#}")),
+                Err(e) => show_alert(self.mtm(), text::SAVE_FAILED, &format!("{e:#}")),
             }
         }
 
@@ -150,7 +150,7 @@ define_class!(
             sender.setTitle(&NSString::from_str(text::CHECKING_UPDATE));
             let config = self.ivars().config_path.clone();
             std::thread::spawn(move || {
-                let result = crate::update::check(&config, false).map_err(|e| format!("{e:#}"));
+                let result = crate::update::check(&config).map_err(|e| format!("{e:#}"));
                 let context = Box::into_raw(Box::new(result)).cast();
                 unsafe { dispatch_async_f(main_queue(), context, update_checked) };
             });
@@ -237,10 +237,6 @@ impl Controller {
             list.borrow_mut().remove(i);
             table.reloadData();
         }
-    }
-
-    fn alert(&self, title: &str, body: &str) {
-        show_alert(self.mtm(), title, body);
     }
 
     fn label(&self, text: &str, f: NSRect, content: &NSView) -> Retained<NSTextField> {
@@ -420,7 +416,7 @@ thread_local! {
 
 /// Runs on the main queue with the check's result.
 extern "C" fn update_checked(context: *mut c_void) {
-    let result = unsafe { Box::from_raw(context.cast::<Result<Option<crate::update::Outcome>, String>>()) };
+    let result = unsafe { Box::from_raw(context.cast::<Result<crate::update::Outcome, String>>()) };
     let Some(mtm) = MainThreadMarker::new() else { return };
     UPDATE_BUTTON.with(|b| {
         if let Some(b) = b.get() {
@@ -429,7 +425,7 @@ extern "C" fn update_checked(context: *mut c_void) {
         }
     });
     match *result {
-        Ok(outcome) => show_alert(mtm, text::CHECK_UPDATE, &outcome.map(|o| o.to_string()).unwrap_or_default()),
+        Ok(outcome) => show_alert(mtm, text::CHECK_UPDATE, &outcome.to_string()),
         Err(e) => show_alert(mtm, text::UPDATE_FAILED, &e),
     }
 }
@@ -478,8 +474,5 @@ pub fn alert(message: &str) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(crate::DISPLAY_NAME));
-    alert.setInformativeText(&NSString::from_str(message));
-    alert.runModal();
+    show_alert(mtm, crate::DISPLAY_NAME, message);
 }

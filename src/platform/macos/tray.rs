@@ -1,7 +1,6 @@
 //! The menu bar icon: a small process launchd starts at login (`optiman tray`). It only waits in
 //! the AppKit run loop. Its menu opens the settings app and stops or resumes conversion.
 
-use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,7 +22,6 @@ const ICON: &[u8] = include_bytes!("../../../assets/menubar.png");
 
 pub struct Ivars {
     config_path: PathBuf,
-    toggle: OnceCell<Retained<NSMenuItem>>,
 }
 
 define_class!(
@@ -37,10 +35,10 @@ define_class!(
 
     unsafe impl NSMenuDelegate for Target {
         #[unsafe(method(menuNeedsUpdate:))]
-        fn menu_needs_update(&self, _menu: &NSMenu) {
-            if let Some(item) = self.ivars().toggle.get() {
-                let title = if autostart::is_loaded() { text::STOP } else { text::RESUME };
-                item.setTitle(&NSString::from_str(title));
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            if let Some(item) = menu.itemAtIndex(1) {
+                let on = autostart::conversion_on(&self.ivars().config_path);
+                item.setTitle(&NSString::from_str(if on { text::STOP } else { text::RESUME }));
             }
         }
     }
@@ -58,8 +56,7 @@ define_class!(
             // Stopping waits for a running conversion to end, so keep it off the menu's thread.
             let config = self.ivars().config_path.clone();
             std::thread::spawn(move || {
-                let result = if autostart::is_loaded() { app::stop_agent(&config) } else { autostart::start() };
-                if let Err(e) = result {
+                if let Err(e) = app::toggle_conversion(&config) {
                     crate::warn!("変換を切り替えられません: {e:#}");
                 }
             });
@@ -69,8 +66,7 @@ define_class!(
 
 impl Target {
     fn new(mtm: MainThreadMarker, config_path: &Path) -> Retained<Self> {
-        let this =
-            Self::alloc(mtm).set_ivars(Ivars { config_path: config_path.to_path_buf(), toggle: OnceCell::new() });
+        let this = Self::alloc(mtm).set_ivars(Ivars { config_path: config_path.to_path_buf() });
         unsafe { msg_send![super(this), init] }
     }
 
@@ -122,9 +118,7 @@ pub fn run(config_path: &Path) -> Result<()> {
     let target = Target::new(mtm, config_path);
     let menu = NSMenu::new(mtm);
     menu.addItem(&target.item(text::OPEN_SETTINGS, sel!(openSettings:)));
-    let toggle = target.item(text::STOP, sel!(toggle:));
-    menu.addItem(&toggle);
-    let _ = target.ivars().toggle.set(toggle);
+    menu.addItem(&target.item(text::STOP, sel!(toggle:)));
     menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     item.setMenu(Some(&menu));
     app.run();

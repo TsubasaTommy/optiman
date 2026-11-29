@@ -10,7 +10,9 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
+use super::image::uti;
 use super::paths::home_dir;
+use super::xml_escape;
 use crate::app::ui_text as text;
 use crate::image::ExportFormat;
 use crate::jxl::Decoded;
@@ -18,26 +20,23 @@ use crate::jxl::Decoded;
 const QUICK_ACTIONS: [(ExportFormat, &str); 2] =
     [(ExportFormat::Png, text::COPY_PNG), (ExportFormat::Jpeg, text::COPY_JPEG)];
 
+/// The pasteboard takes the encoded image; no bitmap of the pixels is needed.
+pub const NEEDS_PIXELS: bool = false;
+
 /// The image data (`public.png` / `public.jpeg`) and a file URL to `file`, in one pasteboard item.
-pub fn put_on_clipboard(_image: &Decoded, bytes: &[u8], format: ExportFormat, file: &Path) -> Result<()> {
-    let image_type = match format {
-        ExportFormat::Png => "public.png",
-        ExportFormat::Jpeg => "public.jpeg",
-    };
+pub fn put_on_clipboard(_pixels: Option<&Decoded>, bytes: &[u8], format: ExportFormat, file: &Path) -> Result<()> {
     let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
     let url = url.absoluteString().context("ファイルの URL を作れません")?;
+    let file_url = NSString::from_str("public.file-url");
     let item = NSPasteboardItem::new();
-    let stored = item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(image_type))
-        && item.setString_forType(&url, &NSString::from_str("public.file-url"));
+    let stored = item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(uti(format)))
+        && item.setString_forType(&url, &file_url);
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();
     let items = NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)]);
-    if !stored || !pasteboard.writeObjects(&items) {
-        bail!("クリップボードに書き込めません");
-    }
     // Reading back waits for the pasteboard server to take everything: exiting right after
     // writing loses the file URL.
-    if pasteboard.stringForType(&NSString::from_str("public.file-url")).is_none() {
+    if !stored || !pasteboard.writeObjects(&items) || pasteboard.stringForType(&file_url).is_none() {
         bail!("クリップボードに書き込めません");
     }
     Ok(())
@@ -91,10 +90,6 @@ fn refresh_services() {
         .status();
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
 /// Offered for JPEG XL files (macOS 14 and later know the type) in Finder's Quick Actions.
 fn info_plist(title: &str) -> String {
     let title = xml_escape(title);
@@ -134,11 +129,7 @@ fn info_plist(title: &str) -> String {
 /// `optiman copy` (errors show in a dialog).
 fn document(exe: &Path, format: ExportFormat) -> String {
     let exe = exe.to_string_lossy().replace('\'', r"'\''");
-    let format = match format {
-        ExportFormat::Png => "png",
-        ExportFormat::Jpeg => "jpeg",
-    };
-    let script = xml_escape(&format!("exec '{exe}' copy --format {format} --dialog \"$1\""));
+    let script = xml_escape(&format!("exec '{exe}' copy --format {} --dialog \"$1\"", format.name()));
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -273,7 +264,7 @@ mod tests {
     #[test]
     fn quick_action_runs_the_copy_command_for_jpeg_xl() {
         let doc = document(Path::new("/opt/home brew/bin/opti'man"), ExportFormat::Jpeg);
-        assert!(doc.contains(r#"exec '/opt/home brew/bin/opti'\''man' copy --format jpeg --dialog "$1""#));
+        assert!(doc.contains(r#"exec '/opt/home brew/bin/opti'\''man' copy --format jpeg --dialog &quot;$1&quot;"#));
         assert!(info_plist(text::COPY_PNG).contains("<string>public.jpeg-xl</string>"));
     }
 }

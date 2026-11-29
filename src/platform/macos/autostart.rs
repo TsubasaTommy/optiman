@@ -12,8 +12,8 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 
-use super::APP_ICON;
 use super::paths::home_dir;
+use super::{APP_ICON, xml_escape};
 use crate::platform::AgentSpec;
 use crate::{APP_NAME, DISPLAY_NAME};
 
@@ -69,10 +69,6 @@ fn stable_path(exe: &Path) -> PathBuf {
         }
     }
     exe.to_path_buf()
-}
-
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 fn plist(spec: &AgentSpec) -> String {
@@ -145,6 +141,11 @@ pub fn is_loaded() -> bool {
     launchctl(&["print", &service()]).unwrap_or(false)
 }
 
+/// Conversion is on while launchd has the agent (it runs only when a folder changes).
+pub fn conversion_on(_config: &Path) -> bool {
+    is_loaded()
+}
+
 /// Writes (or rewrites) the LaunchAgent and the settings app, and (re)loads the agent.
 pub fn install(spec: &AgentSpec, start_now: bool) -> Result<()> {
     let path = plist_path();
@@ -152,7 +153,6 @@ pub fn install(spec: &AgentSpec, start_now: bool) -> Result<()> {
     fs::create_dir_all(&spec.log_dir).ok();
     fs::write(&path, plist(spec)).with_context(|| format!("書き込めません: {}", path.display()))?;
     install_app_bundle(&app_bundle_path(), &spec.exe)?;
-    super::share::install_menu(&spec.exe)?;
     sync_jobs(spec)?;
     let _ = launchctl(&["bootout", &service()]);
     if start_now {
@@ -188,7 +188,6 @@ pub fn uninstall() -> Result<()> {
     stop()?;
     sync_job(UPDATE_JOB, None)?;
     sync_job(TRAY_JOB, None)?;
-    super::share::remove_menu()?;
     let path = plist_path();
     if path.exists() {
         fs::remove_file(&path).with_context(|| format!("削除できません: {}", path.display()))?;
@@ -254,19 +253,21 @@ fn info_plist() -> String {
 }
 
 /// After an upgrade (`brew upgrade` replaces only the binary), rewrites the settings app and the
-/// update job so they follow the binary. Only a registration that runs this binary is touched.
-pub fn refresh(spec: &AgentSpec) -> Result<()> {
+/// helper jobs so they follow the binary. Only a registration that runs this binary is touched.
+/// Returns whether the settings app had to be rewritten (that is, this binary is new).
+pub fn refresh(spec: &AgentSpec) -> Result<bool> {
     let ours = fs::read_to_string(plist_path())
         .is_ok_and(|p| p.contains(&format!("<string>{}</string>", xml_escape(&spec.exe.to_string_lossy()))));
     if !ours {
-        return Ok(());
+        return Ok(false);
     }
     let app = app_bundle_path();
-    if needs_refresh(&app, &spec.exe) {
+    let upgraded = needs_refresh(&app, &spec.exe);
+    if upgraded {
         install_app_bundle(&app, &spec.exe)?;
     }
-    super::share::install_menu(&spec.exe)?;
-    sync_jobs(spec)
+    sync_jobs(spec)?;
+    Ok(upgraded)
 }
 
 /// Registers the helper jobs this spec asks for and removes the others.

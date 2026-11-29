@@ -6,14 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteValueW, RegSetValueExW,
-};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteValueW};
 use windows::core::{PCWSTR, w};
 
-use super::{reg_string, spawn_detached, wide};
+use super::{deleted, reg_string, set_reg_sz, spawn_detached, with_hkcu_key};
 
 use crate::platform::AgentSpec;
 
@@ -47,30 +43,6 @@ fn parse_command_line(s: &str) -> Option<(PathBuf, PathBuf)> {
     (flag == "--config").then(|| (PathBuf::from(exe), PathBuf::from(config)))
 }
 
-/// Opens the Run key, creating it if needed: a fresh profile may not have one yet.
-fn with_run_key<T>(f: impl FnOnce(HKEY) -> Result<T>) -> Result<T> {
-    let mut key = HKEY::default();
-    unsafe {
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            RUN_KEY,
-            None,
-            PCWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut key,
-            None,
-        )
-    }
-    .ok()
-    .context("レジストリ (Run キー) を開けません")?;
-    let _close = std::mem::DropGuard::new(key, |k| unsafe {
-        let _ = RegCloseKey(k);
-    });
-    f(key)
-}
-
 fn registered_command() -> Option<String> {
     reg_string(HKEY_CURRENT_USER, RUN_KEY, VALUE_NAME)
 }
@@ -79,16 +51,17 @@ pub fn is_registered() -> bool {
     registered_command().is_some()
 }
 
+/// Conversion is on while the resident agent runs.
+pub fn conversion_on(config: &Path) -> bool {
+    crate::app::agent_running(config)
+}
+
 /// Writes the Run entries and starts the agent if asked (the caller stops a running one first).
 pub fn install(spec: &AgentSpec, start_now: bool) -> Result<()> {
     std::fs::create_dir_all(&spec.log_dir).ok();
     set_run_value(VALUE_NAME, &command_line(&spec.exe, &spec.config))?;
-    super::share::install_menu(&spec.exe)?;
     if spec.tray_icon {
-        set_run_value(
-            TRAY_VALUE,
-            &format!("\"{}\" --tray --config \"{}\"", spec.exe.display(), spec.config.display()),
-        )?;
+        set_run_value(TRAY_VALUE, &format!("\"{}\" tray --config \"{}\"", spec.exe.display(), spec.config.display()))?;
         super::tray::start(&spec.exe, &spec.config);
     } else {
         delete_run_value(TRAY_VALUE)?;
@@ -101,16 +74,13 @@ pub fn install(spec: &AgentSpec, start_now: bool) -> Result<()> {
 }
 
 fn set_run_value(name: PCWSTR, command: &str) -> Result<()> {
-    let data: Vec<u8> = wide(command).iter().flat_map(|u| u.to_le_bytes()).collect();
-    with_run_key(|key| {
-        unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(&data)) }.ok().context("自動起動を登録できません")
-    })
+    with_hkcu_key(RUN_KEY, |key| set_reg_sz(key, name, command)).context("自動起動を登録できません")
 }
 
 fn delete_run_value(name: PCWSTR) -> Result<()> {
-    with_run_key(|key| {
+    with_hkcu_key(RUN_KEY, |key| {
         let r = unsafe { RegDeleteValueW(key, name) };
-        if r.is_err() && r != ERROR_FILE_NOT_FOUND {
+        if !deleted(r) {
             bail!("自動起動を解除できません ({r:?})");
         }
         Ok(())
@@ -136,7 +106,6 @@ pub fn stop() -> Result<()> {
 pub fn uninstall() -> Result<()> {
     stop()?;
     super::tray::close();
-    super::share::remove_menu()?;
     delete_run_value(TRAY_VALUE)?;
     delete_run_value(VALUE_NAME)
 }

@@ -51,17 +51,9 @@ pub fn agent_running(config_path: &Path) -> bool {
     }
 }
 
-/// Whether conversion is on: the agent is registered with launchd (macOS, where it only runs
-/// when a folder changes) or running (Windows).
-pub fn watching(config_path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    let on = {
-        let _ = config_path;
-        autostart::is_loaded()
-    };
-    #[cfg(windows)]
-    let on = agent_running(config_path);
-    on
+/// Stops conversion when it is on and resumes it when it is off (the tray menu).
+pub fn toggle_conversion(config_path: &Path) -> Result<()> {
+    if autostart::conversion_on(config_path) { stop_agent(config_path) } else { autostart::start() }
 }
 
 /// Stops the agent and waits (up to 10 s) until it has released its lock.

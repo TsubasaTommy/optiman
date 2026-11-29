@@ -6,24 +6,21 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP};
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteTreeW, RegSetValueExW,
-};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
 use windows::Win32::UI::Shell::DROPFILES;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 use windows::core::{PCWSTR, w};
 
-use super::wide;
+use super::{deleted, set_reg_sz, wide, with_hkcu_key};
 use crate::app::ui_text as text;
 use crate::image::ExportFormat;
 use crate::jxl::Decoded;
@@ -32,8 +29,11 @@ const VERBS: [(ExportFormat, &str, &str); 2] =
     [(ExportFormat::Png, "Optiman.CopyPng", text::COPY_PNG), (ExportFormat::Jpeg, "Optiman.CopyJpeg", text::COPY_JPEG)];
 const SHELL_KEY: &str = r"Software\Classes\SystemFileAssociations\.jxl\shell";
 
+/// The clipboard also gets a bitmap of the pixels (CF_DIB), for apps that paste only bitmaps.
+pub const NEEDS_PIXELS: bool = true;
+
 /// The file (CF_HDROP), the encoded image ("PNG" / "JFIF") and an upright bitmap (CF_DIB).
-pub fn put_on_clipboard(image: &Decoded, bytes: &[u8], format: ExportFormat, file: &Path) -> Result<()> {
+pub fn put_on_clipboard(pixels: Option<&Decoded>, bytes: &[u8], format: ExportFormat, file: &Path) -> Result<()> {
     // The clipboard needs an owner window, or SetClipboardData fails.
     let owner = unsafe {
         CreateWindowExW(
@@ -51,23 +51,27 @@ pub fn put_on_clipboard(image: &Decoded, bytes: &[u8], format: ExportFormat, fil
             None,
         )
     }?;
-    let result = fill_clipboard(owner, image, bytes, format, file);
+    let result = fill_clipboard(owner, pixels, bytes, format, file);
     unsafe {
         let _ = DestroyWindow(owner);
     }
     result
 }
 
-fn fill_clipboard(owner: HWND, image: &Decoded, bytes: &[u8], format: ExportFormat, file: &Path) -> Result<()> {
+fn fill_clipboard(
+    owner: HWND,
+    pixels: Option<&Decoded>,
+    bytes: &[u8],
+    format: ExportFormat,
+    file: &Path,
+) -> Result<()> {
     // Another program may hold the clipboard for a moment.
-    let mut opened = false;
-    for _ in 0..20 {
-        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
-            opened = true;
-            break;
+    let opened = (0..20).any(|_| {
+        unsafe { OpenClipboard(Some(owner)) }.is_ok() || {
+            std::thread::sleep(Duration::from_millis(50));
+            false
         }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    });
     if !opened {
         bail!("クリップボードを開けません");
     }
@@ -77,9 +81,13 @@ fn fill_clipboard(owner: HWND, image: &Decoded, bytes: &[u8], format: ExportForm
             ExportFormat::Png => w!("PNG"),
             ExportFormat::Jpeg => w!("JFIF"),
         };
-        set(u32::from(CF_HDROP.0), &drop_files(file))?;
-        set(unsafe { RegisterClipboardFormatW(name) }, bytes)?;
-        set(u32::from(CF_DIB.0), &dib(image))
+        let drop = drop_files(file);
+        set(u32::from(CF_HDROP.0), drop.len(), |out| out.copy_from_slice(&drop))?;
+        set(unsafe { RegisterClipboardFormatW(name) }, bytes.len(), |out| out.copy_from_slice(bytes))?;
+        match pixels {
+            Some(image) => set(u32::from(CF_DIB.0), dib_len(image), |out| write_dib(image, out)),
+            None => Ok(()),
+        }
     })();
     unsafe {
         let _ = CloseClipboard();
@@ -87,16 +95,16 @@ fn fill_clipboard(owner: HWND, image: &Decoded, bytes: &[u8], format: ExportForm
     result
 }
 
-/// Hands a copy of `data` to the clipboard (which then owns the memory).
-fn set(format: u32, data: &[u8]) -> Result<()> {
+/// Hands `len` bytes, written in place by `fill`, to the clipboard (which then owns them).
+fn set(format: u32, len: usize, fill: impl FnOnce(&mut [u8])) -> Result<()> {
     unsafe {
-        let global = GlobalAlloc(GMEM_MOVEABLE, data.len()).context("メモリ不足")?;
+        let global = GlobalAlloc(GMEM_MOVEABLE, len).context("メモリ不足")?;
         let ptr = GlobalLock(global);
         if ptr.is_null() {
             let _ = GlobalFree(Some(global));
             bail!("メモリ不足");
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
+        fill(std::slice::from_raw_parts_mut(ptr.cast::<u8>(), len));
         let _ = GlobalUnlock(global);
         if SetClipboardData(format, Some(HANDLE(global.0))).is_err() {
             let _ = GlobalFree(Some(HGLOBAL(global.0)));
@@ -106,17 +114,25 @@ fn set(format: u32, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The bytes of a plain-data Win32 struct.
+fn bytes_of<T>(value: &T) -> &[u8] {
+    unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) }
+}
+
 /// CF_HDROP: a DROPFILES header, then the path as UTF-16 and an empty string.
 fn drop_files(file: &Path) -> Vec<u8> {
     let header = DROPFILES { pFiles: size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
-    let mut out =
-        unsafe { std::slice::from_raw_parts((&raw const header).cast::<u8>(), size_of::<DROPFILES>()) }.to_vec();
+    let mut out = bytes_of(&header).to_vec();
     out.extend(wide(file).iter().chain(&[0]).flat_map(|u| u.to_le_bytes()));
     out
 }
 
-/// CF_DIB: a 32-bit bottom-up bitmap (BGRA) of the upright 8-bit pixels.
-fn dib(image: &Decoded) -> Vec<u8> {
+fn dib_len(image: &Decoded) -> usize {
+    size_of::<BITMAPINFOHEADER>() + image.pixels.len()
+}
+
+/// CF_DIB: a 32-bit bottom-up bitmap (BGRA) of the upright 8-bit pixels, written into `out`.
+fn write_dib(image: &Decoded, out: &mut [u8]) {
     let header = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
         biWidth: image.width as i32,
@@ -127,27 +143,28 @@ fn dib(image: &Decoded) -> Vec<u8> {
         biSizeImage: image.width * image.height * 4,
         ..Default::default()
     };
-    let mut out =
-        unsafe { std::slice::from_raw_parts((&raw const header).cast::<u8>(), size_of::<BITMAPINFOHEADER>()) }.to_vec();
-    for row in image.pixels.chunks_exact(image.width as usize * 4).rev() {
-        out.extend(row.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [b, g, r, a]));
+    let (head, body) = out.split_at_mut(size_of::<BITMAPINFOHEADER>());
+    head.copy_from_slice(bytes_of(&header));
+    let stride = image.width as usize * 4;
+    for (dst, src) in body.chunks_exact_mut(stride).zip(image.pixels.chunks_exact(stride).rev()) {
+        for (d, &[r, g, b, a]) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+            *d = [b, g, r, a];
+        }
     }
-    out
 }
 
 /// Adds the two verbs for `exe` (the windowless agent, so no console flashes).
 pub fn install_menu(exe: &Path) -> Result<()> {
     for (format, verb, title) in VERBS {
-        let key = format!(r"{SHELL_KEY}\{verb}");
-        set_value(&key, None, title)?;
-        set_value(&key, Some("Icon"), &format!("\"{}\",0", exe.display()))?;
-        set_value(&key, Some("MultiSelectModel"), "Single")?;
-        let format = match format {
-            ExportFormat::Png => "png",
-            ExportFormat::Jpeg => "jpeg",
-        };
-        let command = format!("\"{}\" copy --format {format} --dialog \"%1\"", exe.display());
-        set_value(&format!(r"{key}\command"), None, &command)?;
+        let key = wide(format!(r"{SHELL_KEY}\{verb}"));
+        with_hkcu_key(PCWSTR(key.as_ptr()), |key| {
+            set_reg_sz(key, PCWSTR::null(), title)?;
+            set_reg_sz(key, w!("Icon"), &format!("\"{}\",0", exe.display()))?;
+            set_reg_sz(key, w!("MultiSelectModel"), "Single")
+        })?;
+        let command = format!("\"{}\" copy --format {} --dialog \"%1\"", exe.display(), format.name());
+        let key = wide(format!(r"{SHELL_KEY}\{verb}\command"));
+        with_hkcu_key(PCWSTR(key.as_ptr()), |key| set_reg_sz(key, PCWSTR::null(), &command))?;
     }
     Ok(())
 }
@@ -156,40 +173,11 @@ pub fn remove_menu() -> Result<()> {
     for (_, verb, _) in VERBS {
         let key = wide(format!(r"{SHELL_KEY}\{verb}"));
         let r = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
-        if r.is_err() && r != ERROR_FILE_NOT_FOUND {
+        if !deleted(r) {
             bail!("右クリックメニューを削除できません ({r:?})");
         }
     }
     Ok(())
-}
-
-fn set_value(subkey: &str, name: Option<&str>, value: &str) -> Result<()> {
-    let subkey = wide(subkey);
-    let mut key = HKEY::default();
-    unsafe {
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            None,
-            PCWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut key,
-            None,
-        )
-    }
-    .ok()
-    .context("右クリックメニューを登録できません")?;
-    let name = name.map(wide);
-    let data: Vec<u8> = wide(value).iter().flat_map(|u| u.to_le_bytes()).collect();
-    let r = unsafe {
-        RegSetValueExW(key, name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr())), None, REG_SZ, Some(&data))
-    };
-    unsafe {
-        let _ = RegCloseKey(key);
-    }
-    r.ok().context("右クリックメニューを登録できません")
 }
 
 #[cfg(test)]
@@ -207,7 +195,8 @@ mod tests {
             pixels: vec![1, 2, 3, 4, 5, 6, 7, 8],
             icc: None,
         };
-        let dib = dib(&image);
+        let mut dib = vec![0; dib_len(&image)];
+        write_dib(&image, &mut dib);
         assert_eq!(&dib[size_of::<BITMAPINFOHEADER>()..], &[7, 6, 5, 8, 3, 2, 1, 4]);
     }
 

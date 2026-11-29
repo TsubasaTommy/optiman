@@ -18,10 +18,15 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
+use anyhow::{Context, Result};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::System::Registry::{HKEY, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegGetValueW, RegSetValueExW,
+};
 use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 use windows::core::{PCWSTR, PWSTR};
 
@@ -61,6 +66,42 @@ pub(crate) fn reg_string(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<St
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         Some(String::from_utf16_lossy(&buf[..end]))
     }
+}
+
+/// Opens a key under HKCU for writing, creating it if needed (a fresh profile may lack even the
+/// Run key), and closes it after `f`.
+pub(crate) fn with_hkcu_key<T>(subkey: PCWSTR, f: impl FnOnce(HKEY) -> Result<T>) -> Result<T> {
+    let mut key = HKEY::default();
+    unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey,
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut key,
+            None,
+        )
+    }
+    .ok()
+    .context("レジストリを開けません")?;
+    let _close = std::mem::DropGuard::new(key, |k| unsafe {
+        let _ = RegCloseKey(k);
+    });
+    f(key)
+}
+
+/// Writes a REG_SZ value (`name` null for the key's default value).
+pub(crate) fn set_reg_sz(key: HKEY, name: PCWSTR, value: &str) -> Result<()> {
+    let data: Vec<u8> = wide(value).iter().flat_map(|u| u.to_le_bytes()).collect();
+    unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(&data)) }.ok().context("レジストリに書き込めません")
+}
+
+/// A registry delete that succeeded, or found nothing to delete.
+pub(crate) fn deleted(r: WIN32_ERROR) -> bool {
+    r.is_ok() || r == ERROR_FILE_NOT_FOUND
 }
 
 /// Converts and frees a string the callee allocated with `CoTaskMemAlloc`.

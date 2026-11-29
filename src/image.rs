@@ -60,6 +60,14 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
+    /// The name on the command line (`copy --format`).
+    pub fn name(self) -> &'static str {
+        match self {
+            ExportFormat::Png => "png",
+            ExportFormat::Jpeg => "jpeg",
+        }
+    }
+
     pub fn extension(self) -> &'static str {
         match self {
             ExportFormat::Png => "png",
@@ -68,5 +76,28 @@ impl ExportFormat {
     }
 }
 
+/// 8-bit RGBA with transparency composited onto white, for JPEG (which has no alpha); `None`
+/// when every pixel is opaque.
+pub fn flatten_onto_white(rgba: &[u8]) -> Option<Vec<u8>> {
+    let pixels = rgba.as_chunks::<4>().0;
+    if pixels.iter().all(|p| p[3] == u8::MAX) {
+        return None;
+    }
+    let mix = |c: u8, a: u32| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8;
+    Some(pixels.iter().flat_map(|&[r, g, b, a]| [mix(r, a.into()), mix(g, a.into()), mix(b, a.into()), 255]).collect())
+}
+
 /// JPEG quality (0-1) for images re-encoded to share: no visible loss, a fraction of PNG's size.
 pub const JPEG_QUALITY: f32 = 0.9;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transparency_turns_white() {
+        assert_eq!(flatten_onto_white(&[10, 20, 30, 255]), None, "opaque images stay as they are");
+        let flat = flatten_onto_white(&[10, 20, 30, 255, 10, 20, 30, 0, 0, 0, 0, 128]).unwrap();
+        assert_eq!(flat, vec![10, 20, 30, 255, 255, 255, 255, 255, 127, 127, 127, 255]);
+    }
+}

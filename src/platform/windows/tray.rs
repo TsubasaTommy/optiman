@@ -1,4 +1,4 @@
-//! The notification area (tray) icon: a small process of its own (`optiman-agent.exe --tray`,
+//! The notification area (tray) icon: a small process of its own (`optiman-agent.exe tray`,
 //! started at login from the Run key), so it stays while conversion is stopped. It waits in
 //! `GetMessageW`. Left click opens the settings; right click shows a menu that also stops or
 //! resumes conversion.
@@ -9,16 +9,17 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Result, bail};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Controls::{LIM_SMALL, LoadIconMetric};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, IsIconic, MB_ICONERROR, MB_OK, MF_STRING,
-    MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_RESTORE,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, IsIconic,
+    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SW_RESTORE,
     SetForegroundWindow, SetMenuDefaultItem, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
     TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP,
     WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
@@ -39,7 +40,7 @@ static CONFIG: OnceLock<PathBuf> = OnceLock::new();
 
 /// Shows the icon until the tray is closed. Returns at once when a tray already runs.
 pub fn run(config: &Path) -> Result<()> {
-    if unsafe { FindWindowW(CLASS, PCWSTR::null()) }.is_ok() {
+    if running().is_some() {
         return Ok(());
     }
     let _ = CONFIG.set(config.to_path_buf());
@@ -83,25 +84,31 @@ pub fn run(config: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Asks a running tray to quit and waits (up to 3 s) until it is gone, so its executable can be
-/// removed right after (the icon was switched off, or the app is being uninstalled).
+/// The running tray's window, if any.
+fn running() -> Option<HWND> {
+    unsafe { FindWindowW(CLASS, PCWSTR::null()) }.ok()
+}
+
+/// Asks a running tray to quit and waits (up to 3 s) for its process to end, so its executable
+/// can be removed right after (the icon was switched off, or the app is being uninstalled).
 pub fn close() {
-    let Ok(window) = (unsafe { FindWindowW(CLASS, PCWSTR::null()) }) else { return };
+    let Some(window) = running() else { return };
+    let mut pid = 0;
     unsafe {
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, false, pid);
         let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
-    }
-    for _ in 0..30 {
-        if unsafe { FindWindowW(CLASS, PCWSTR::null()) }.is_err() {
-            return;
+        if let Ok(process) = process {
+            WaitForSingleObject(process, 3000);
+            let _ = CloseHandle(process);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
 /// Starts the tray for this agent unless one is already running.
 pub fn start(exe: &Path, config: &Path) {
-    if unsafe { FindWindowW(CLASS, PCWSTR::null()) }.is_err() {
-        let _ = spawn_detached(Command::new(exe).arg("--tray").arg("--config").arg(config));
+    if running().is_none() {
+        let _ = spawn_detached(Command::new(exe).arg("tray").arg("--config").arg(config));
     }
 }
 
@@ -145,7 +152,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 
 fn show_menu(hwnd: HWND) {
     let Some(config) = CONFIG.get() else { return };
-    let toggle = if app::watching(config) { text::STOP } else { text::RESUME };
+    let toggle = if autostart::conversion_on(config) { text::STOP } else { text::RESUME };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let settings = wide(text::OPEN_SETTINGS);
@@ -163,22 +170,17 @@ fn show_menu(hwnd: HWND) {
         let _ = DestroyMenu(menu);
         match chosen {
             ID_SETTINGS => open_settings(),
-            ID_TOGGLE => toggle_watching(config.clone()),
+            ID_TOGGLE => toggle_conversion(config.clone()),
             _ => {}
         }
     }
 }
 
 /// Stops or resumes conversion off the UI thread (stopping waits for the agent to exit).
-fn toggle_watching(config: PathBuf) {
+fn toggle_conversion(config: PathBuf) {
     std::thread::spawn(move || {
-        let result = if app::watching(&config) { app::stop_agent(&config) } else { autostart::start() };
-        if let Err(e) = result {
-            let message = wide(format!("{e:#}"));
-            let caption = wide(crate::DISPLAY_NAME);
-            unsafe {
-                MessageBoxW(None, PCWSTR(message.as_ptr()), PCWSTR(caption.as_ptr()), MB_ICONERROR | MB_OK);
-            }
+        if let Err(e) = app::toggle_conversion(&config) {
+            super::ui::alert(&format!("{e:#}"));
         }
     });
 }

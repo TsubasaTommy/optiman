@@ -39,7 +39,7 @@ pub fn start_checks(spec: &AgentSpec) {
     let spawned = thread::Builder::new().name("update".into()).spawn(move || {
         thread::sleep(FIRST_CHECK);
         loop {
-            update::log_result(update::check(&config, true));
+            update::scheduled(&config);
             thread::sleep(POLL);
         }
     });

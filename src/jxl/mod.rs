@@ -338,7 +338,7 @@ pub fn reconstruct_jpeg(jxl: &[u8]) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// A fully decoded image (jxl-rs), stored layout, no orientation applied.
+/// A fully decoded image (jxl-rs): as stored ([`decode_exact`]) or upright 8-bit ([`decode_upright`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
     pub width: u32,
@@ -384,7 +384,7 @@ fn decode(data: &[u8], gray: bool, alpha: bool, upright: bool) -> Result<Decoded
                 icc = decoder.embedded_color_profile().and_then(|p| p.try_as_icc()).map(|c| c.into_owned());
                 let info = decoder.basic_info().ok_or("画像情報がありません")?;
                 let (w, h) = info.size;
-                bits = info.bit_depth.bits_per_sample();
+                bits = if upright { 8 } else { info.bit_depth.bits_per_sample() };
                 orientation = if upright { 1 } else { info.orientation as u16 };
                 let extra = info.extra_channels.len();
                 let color_type = match (gray, alpha) {
@@ -393,9 +393,6 @@ fn decode(data: &[u8], gray: bool, alpha: bool, upright: bool) -> Result<Decoded
                     (false, false) => JxlColorType::Rgb,
                     (false, true) => JxlColorType::Rgba,
                 };
-                if upright {
-                    bits = 8;
-                }
                 let data_format = if bits > 8 {
                     JxlDataFormat::U16 { endianness: Endianness::native(), bit_depth: 16 }
                 } else {

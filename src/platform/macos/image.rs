@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use super::ffi::*;
-use crate::image::{ColorInfo, ExportFormat, JPEG_QUALITY, SourceImage};
+use crate::image::{ColorInfo, ExportFormat, JPEG_QUALITY, SourceImage, flatten_onto_white};
 use crate::jxl::EncodeError;
 
 // CGColorSpaceModel
@@ -218,15 +218,23 @@ pub fn viewer_hint() -> Option<String> {
     })
 }
 
+/// The type identifier of an exported file (ImageIO, the pasteboard).
+pub fn uti(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Png => "public.png",
+        ExportFormat::Jpeg => "public.jpeg",
+    }
+}
+
 /// Writes decoded RGBA samples with ImageIO and the colour profile. PNG keeps the exact values;
-/// JPEG (8-bit, for sharing) ignores alpha, so the caller flattens it first.
+/// JPEG (8-bit, for sharing) has no alpha, so transparency is composited onto white.
 pub fn encode(img: &crate::jxl::Decoded, format: ExportFormat) -> Result<Vec<u8>, String> {
     if img.channels != 4 {
         return Err("RGBA 以外は書き出せません".into());
     }
-    let (uti, alpha) = match format {
-        ExportFormat::Png => ("public.png", ALPHA_LAST),
-        ExportFormat::Jpeg if img.bits <= 8 => ("public.jpeg", ALPHA_SKIP_LAST),
+    let alpha = match format {
+        ExportFormat::Png => ALPHA_LAST,
+        ExportFormat::Jpeg if img.bits <= 8 => ALPHA_SKIP_LAST,
         ExportFormat::Jpeg => return Err("16 bit の画像は JPEG に書き出せません".into()),
     };
     let bpc = if img.bits > 8 { 16 } else { 8 };
@@ -240,7 +248,8 @@ pub fn encode(img: &crate::jxl::Decoded, format: ExportFormat) -> Result<Vec<u8>
         }
         .or_else(|| Cf::from_create(CGColorSpaceCreateWithName(kCGColorSpaceSRGB)))
         .ok_or("色空間を作成できません")?;
-        let data = cf_data(&img.pixels);
+        let flat = (format == ExportFormat::Jpeg).then(|| flatten_onto_white(&img.pixels)).flatten();
+        let data = cf_data(flat.as_deref().unwrap_or(&img.pixels));
         let provider =
             Cf::from_create(CGDataProviderCreateWithCFData(data.ptr())).ok_or("CGDataProvider を作成できません")?;
         let byte_order = if bpc == 16 { BYTE_ORDER_16_LITTLE } else { 0 };
@@ -259,7 +268,7 @@ pub fn encode(img: &crate::jxl::Decoded, format: ExportFormat) -> Result<Vec<u8>
         ))
         .ok_or("CGImage を作成できません")?;
         let out = Cf::from_create(CFDataCreateMutable(kCFAllocatorDefault, 0)).ok_or("メモリ不足")?;
-        let uti = cf_string(uti);
+        let uti = cf_string(uti(format));
         let dest = Cf::from_create(CGImageDestinationCreateWithData(out.mut_ptr(), uti.ptr(), 1, std::ptr::null()))
             .ok_or("エンコーダを開けません")?;
         let quality = JPEG_QUALITY;

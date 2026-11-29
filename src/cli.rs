@@ -75,7 +75,7 @@ pub enum Command {
         /// JPEG XL ファイル
         file: PathBuf,
         /// 形式 (JPEG から変換したものは、jpeg で元の JPEG そのものになります)
-        #[arg(long, value_enum, default_value = "png")]
+        #[arg(long, value_enum, default_value_t = ExportFormat::Png)]
         format: ExportFormat,
         /// (右クリックメニュー用) エラーをダイアログで表示する
         #[arg(long, hide = true)]
@@ -90,8 +90,7 @@ pub enum Command {
     /// (内部用) 標準入力から受け取ったファイルを変換する使い捨てプロセス
     #[command(hide = true)]
     Worker(WorkerArgs),
-    /// (内部用) メニューバーのアイコン。ログイン時に launchd が起動する
-    #[cfg(target_os = "macos")]
+    /// (内部用) タスクトレイ / メニューバーのアイコン。ログイン時に起動する
     #[command(hide = true)]
     Tray,
     /// (インストーラー用) JPEG XL を表示できるか確認し、必要なら表示用の拡張機能を入れる。
@@ -242,16 +241,11 @@ pub fn main() -> i32 {
             if let Err(e) = logger::init_file(log_path_for(&config_path)) {
                 eprintln!("ログファイルを開けません: {e}");
             }
-            update::log_result(update::check(&config_path, true));
+            update::scheduled(&config_path);
             return 0;
         }
-        Command::Update { auto: false } => update::check(&config_path, false).map(|outcome| {
-            if let Some(outcome) = outcome {
-                println!("{outcome}");
-            }
-        }),
+        Command::Update { auto: false } => update::check(&config_path).map(|outcome| println!("{outcome}")),
         Command::Viewer { install, open_store } => return viewer_cmd(install, open_store),
-        #[cfg(target_os = "macos")]
         Command::Tray => platform::tray::run(&config_path),
         Command::Worker(args) => {
             let ctx = ConvertCtx {
@@ -458,6 +452,7 @@ fn install(config_path: &Path, args: InstallArgs) -> Result<()> {
         app::stop_agent(config_path)?;
     }
     app::register_agent(config_path, &cfg, !args.no_start)?;
+    platform::share::install_menu(&autostart::agent_executable()?)?;
     println!("自動起動に登録しました ({})", autostart::describe());
     println!("監視: {} / {}", cfg.folders.join(", "), app::summary(&cfg));
     if let Some(hint) = platform::image::viewer_hint() {
@@ -470,6 +465,7 @@ fn install(config_path: &Path, args: InstallArgs) -> Result<()> {
 fn uninstall(config_path: &Path, purge: bool) -> Result<()> {
     app::stop_agent(config_path)?;
     autostart::uninstall()?;
+    platform::share::remove_menu()?;
     println!("自動起動を解除しました");
     if purge {
         purge_files(config_path);

@@ -161,6 +161,14 @@ pub fn install(spec: &AgentSpec, start_now: bool) -> Result<()> {
     Ok(())
 }
 
+/// Loads the agent if it is registered but stopped.
+pub fn resume(_config: &Path) -> Result<()> {
+    if is_registered() && !is_loaded() {
+        start()?;
+    }
+    Ok(())
+}
+
 /// Loads the agent; launchd runs it once now (RunAtLoad) and then only on folder changes.
 pub fn start() -> Result<()> {
     let path = plist_path();

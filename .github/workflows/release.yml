@@ -222,6 +222,21 @@ jobs:
         timeout-minutes: 20
         shell: pwsh
         run: |
+          # The winget manifest's switches: setup must finish and leave nothing running, because a
+          # package manager waits for every process the installer starts.
+          $log0 = Join-Path $env:RUNNER_TEMP "setup-nostart.log"
+          $p = Start-Process -PassThru -FilePath dist\Optiman-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", '/MERGETASKS="!jxlviewer"', "/NOSTART", "/LOG=`"$log0`""
+          $null = $p.Handle
+          if (-not $p.WaitForExit(600000)) { throw "setup /NOSTART did not finish" }
+          if ($p.ExitCode -ne 0) { Get-Content $log0 -Tail 30; throw "setup /NOSTART exited with $($p.ExitCode)" }
+          if (-not (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "optiman" -ErrorAction SilentlyContinue)) {
+            throw "/NOSTART: autostart entry was not registered"
+          }
+          Start-Sleep -Seconds 2
+          if (Get-Process "optiman-agent" -ErrorAction SilentlyContinue) { throw "/NOSTART left a process running" }
+          "OK: /NOSTART installs without starting anything"
+
+          # The setup program's own run (installed over the one above, like an upgrade).
           $log = Join-Path $env:RUNNER_TEMP "setup.log"
           # Wait for setup itself only: `Start-Process -Wait` would also wait for the agent it starts.
           $p = Start-Process -PassThru -FilePath dist\Optiman-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LOG=`"$log`""

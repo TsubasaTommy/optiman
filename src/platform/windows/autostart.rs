@@ -56,13 +56,16 @@ pub fn conversion_on(config: &Path) -> bool {
     crate::app::agent_running(config)
 }
 
-/// Writes the Run entries and starts the agent if asked (the caller stops a running one first).
+/// Writes the Run entries and starts the agent and the tray icon if asked (the caller stops a
+/// running agent first). Not starting leaves them to the next sign-in (installs through winget).
 pub fn install(spec: &AgentSpec, start_now: bool) -> Result<()> {
     std::fs::create_dir_all(&spec.log_dir).ok();
     set_run_value(VALUE_NAME, &command_line(&spec.exe, &spec.config))?;
     if spec.tray_icon {
         set_run_value(TRAY_VALUE, &format!("\"{}\" tray --config \"{}\"", spec.exe.display(), spec.config.display()))?;
-        super::tray::start(&spec.exe, &spec.config);
+        if start_now {
+            super::tray::start(&spec.exe, &spec.config);
+        }
     } else {
         delete_run_value(TRAY_VALUE)?;
         super::tray::close();
@@ -85,6 +88,21 @@ fn delete_run_value(name: PCWSTR) -> Result<()> {
         }
         Ok(())
     })
+}
+
+/// Starts whatever is registered but not running: the agent and the tray icon (the Start menu
+/// entry, e.g. after a winget install, which starts nothing).
+pub fn resume(config: &Path) -> Result<()> {
+    if !is_registered() {
+        return Ok(());
+    }
+    if !crate::app::agent_running(config) {
+        start()?;
+    }
+    if reg_string(HKEY_CURRENT_USER, RUN_KEY, TRAY_VALUE).is_some() {
+        super::tray::start(&agent_executable()?, config);
+    }
+    Ok(())
 }
 
 pub fn start() -> Result<()> {

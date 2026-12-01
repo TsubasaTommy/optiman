@@ -114,7 +114,7 @@ Source: "..\..\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}'))
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#Agent}"; Parameters: "--settings"; Comment: "{cm:SettingsComment}"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#Agent}"; Parameters: "--settings --start"; Comment: "{cm:SettingsComment}"
 
 [Run]
 Filename: "{app}\{#Cli}"; Parameters: "{code:ViewerParams}"; StatusMsg: "{cm:InstallingViewer}"; Tasks: jxlviewer; Flags: runhidden waituntilterminated
@@ -163,9 +163,24 @@ begin
   Result := ((PageID = OriginalPage.ID) or (PageID = ScanPage.ID)) and ConfigExists;
 end;
 
+{ /NOSTART (used by the winget manifest): register, but start the agent and the tray icon only at
+  the next sign-in or from the Start menu. A package manager waits for everything the installer
+  starts, and those keep running. }
+function NoStart: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/NOSTART') = 0 then
+      Result := True;
+end;
+
 function InstallParams(Param: String): String;
 begin
   Result := 'install --yes';
+  if NoStart then
+    Result := Result + ' --no-start';
   if not ConfigExists then
   begin
     case OriginalPage.SelectedValueIndex of
